@@ -1684,7 +1684,10 @@ class InteractiveProfileUpdateProcessor:
             artifact_dir.parent / "review_decisions.sqlite3"
         )
         decision_store = self._decision_store
-        self._decision_session_id = uuid4().hex
+        # The artifact directory identifies a resumable review session. Keep its
+        # claim owner stable across process restarts so a paused review can resume
+        # its own Case claim while other sessions remain excluded.
+        self._decision_session_id = str(artifact_dir.resolve())
         if self._queue_store is None:
             # Direct callers receive the same public contract as the workflow.
             self.prepare_review_queue(rows, artifact_dir)
@@ -1744,8 +1747,15 @@ class InteractiveProfileUpdateProcessor:
                         )
                         pending += 1
                         continue
+                    paused_for_decision = False
                     try:
                         is_pending = self._review_batch(batch, response_writer)
+                    except ReviewDecisionPending:
+                        # The external reviewer still owns this Case while the
+                        # saved question is unanswered. Resume uses the same
+                        # artifact path and therefore reacquires this claim.
+                        paused_for_decision = True
+                        raise
                     except ProcessingStoppedEarly:
                         self._append_batch_event(
                             batch,
@@ -1788,9 +1798,10 @@ class InteractiveProfileUpdateProcessor:
                             raise
                         raise ProcessingError(str(error)) from error
                     finally:
-                        decision_store.release_case(
-                            batch.case_id, self._decision_session_id
-                        )
+                        if not paused_for_decision:
+                            decision_store.release_case(
+                                batch.case_id, self._decision_session_id
+                            )
                     completed += 1
                     pending += int(is_pending)
         finally:
