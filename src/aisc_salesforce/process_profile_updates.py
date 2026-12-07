@@ -1681,10 +1681,10 @@ class InteractiveProfileUpdateProcessor:
         response_path = artifact_dir / "response_emails.txt"
         queue_path = artifact_dir / "review_queue.json"
         self._decision_store = ReviewDecisionStore(
-            artifact_dir / "review_decisions.sqlite3"
+            artifact_dir.parent / "review_decisions.sqlite3"
         )
         decision_store = self._decision_store
-        self._decision_session_id = artifact_dir.name or str(artifact_dir.resolve())
+        self._decision_session_id = uuid4().hex
         if self._queue_store is None:
             # Direct callers receive the same public contract as the workflow.
             self.prepare_review_queue(rows, artifact_dir)
@@ -2725,7 +2725,10 @@ class InteractiveProfileUpdateProcessor:
     ) -> _ResolvedContact:
         """Require explicit identity approval before shared Contact creation."""
         self._display_event(
-            Heading(styled("Proposed shared Contact identity", ITEM_SEPARATOR), ITEM_SEPARATOR)
+            Heading(
+                styled("Proposed shared Contact identity", ITEM_SEPARATOR),
+                ITEM_SEPARATOR,
+            )
         )
         self._display_event(
             Notice(
@@ -2785,7 +2788,9 @@ class InteractiveProfileUpdateProcessor:
         temporary_context = (
             f"contact:{scope}:email:{comparison_key}"
             if comparison_key and scope
-            else f"email:{comparison_key}" if comparison_key else ""
+            else f"email:{comparison_key}"
+            if comparison_key
+            else ""
         )
         return next(
             (
@@ -2808,9 +2813,8 @@ class InteractiveProfileUpdateProcessor:
     def _include_shared_contact_field_proposals(self, item: _ContactWorkItem) -> None:
         """Load Title/Phone proposals from other batches for this resolved Contact."""
         if (
-            (not item.contact_id and not item.identity_confirmed)
-            or self._review_rows is None
-        ):
+            not item.contact_id and not item.identity_confirmed
+        ) or self._review_rows is None:
             return
         comparison_key = item.resolution.comparison_key
         for row in self._review_rows:
@@ -2825,9 +2829,7 @@ class InteractiveProfileUpdateProcessor:
                     continue
                 selected = resolution.get("selected_contact")
                 selected_id = (
-                    _display(selected.get("Id"))
-                    if isinstance(selected, dict)
-                    else ""
+                    _display(selected.get("Id")) if isinstance(selected, dict) else ""
                 )
                 same_confirmed_contact = bool(
                     item.contact_id and selected_id == item.contact_id
@@ -2896,9 +2898,9 @@ class InteractiveProfileUpdateProcessor:
                                 ).values()
                             ):
                                 continue
-                            candidates = item.proposals.setdefault(suffix, {}).setdefault(
-                                value, []
-                            )
+                            candidates = item.proposals.setdefault(
+                                suffix, {}
+                            ).setdefault(value, [])
                             if source not in candidates:
                                 candidates.append(source)
                             if source not in item.resolution.sources:
@@ -7480,9 +7482,7 @@ def _reconcile_title_values(values: Collection[str]) -> str:
                 if existing.casefold() == folded
                 or (
                     min(len(existing), len(normalized)) >= 5
-                    and SequenceMatcher(
-                        None, existing.casefold(), folded
-                    ).ratio()
+                    and SequenceMatcher(None, existing.casefold(), folded).ratio()
                     >= 0.9
                 )
             ),

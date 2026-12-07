@@ -54,3 +54,19 @@ def test_case_claim_is_exclusive_and_owner_can_resume(tmp_path):
     assert store.claim_case("case-1", "reviewer-1")
     store.release_case("case-1", "reviewer-1")
     assert store.claim_case("case-1", "reviewer-2")
+
+
+def test_case_claims_coordinate_across_review_sessions(tmp_path):
+    staging_root = tmp_path / "staging"
+    first_session = ReviewDecisionStore(
+        staging_root / "session-1" / "decisions.sqlite3"
+    )
+    second_session = ReviewDecisionStore(
+        staging_root / "session-2" / "decisions.sqlite3"
+    )
+    shared_claims = ReviewDecisionStore(staging_root / "review_decisions.sqlite3")
+
+    assert shared_claims.claim_case("case-1", "worker-1")
+    assert not shared_claims.claim_case("case-1", "worker-2")
+    assert first_session.claim_case("case-1", "session-owner")
+    assert second_session.claim_case("case-1", "session-owner")
