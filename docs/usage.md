@@ -1144,6 +1144,28 @@ unfinished batches begin with fresh Salesforce reads, audit entries append to
 `review_audit.jsonl`, and an identical response-email block is not appended
 twice. Reviewing a fully completed session succeeds as a no-op.
 
+Review decisions are also recorded in `review_decisions.sqlite3` in the
+session folder. The database stores each typed question before the reviewer
+sees it and validates the answer against the question's allowed shape. In a
+paused review, the saved answer is returned when the same question is reached
+after a restart. Repeating the same answer submission is safe; a new submission
+with a different idempotency key can update an answer when the reviewer changes
+their decision. A process claims a Case while it is reviewing it, so a
+second process cannot write to that Case at the same time. Claims are released
+when processing exits the batch.
+
+Other review interfaces can pause by constructing
+`InteractiveProfileUpdateProcessor` with `pause_after_question=True`. The
+processor raises `ReviewDecisionPending` after saving the question. Submit the
+answer through `ReviewDecisionStore` using the same session folder, then rerun
+review for that session; the processor refreshes Salesforce and replays submitted
+answers in the same question order. The normal command line continues to ask
+questions interactively through the same processor and database service.
+
+SQLite coordinates processes that use the same database file. Keep the session
+folder on storage that remains available after restart; a deployed multi-host
+service will need a database location shared by its workers.
+
 Progress messages appear around authentication, read-only preflight, queue and
 CSV publication, Submission Account resolution, Case preparation, staging
 refresh, and review startup.

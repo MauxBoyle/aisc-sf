@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import csv
 import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from difflib import SequenceMatcher
 from enum import StrEnum
@@ -49,6 +50,7 @@ from .queried_fields import (
     PROFILE_AUDIT_FIELDS,
     SUBMISSION_FIELDS,
 )
+from .review_decisions import ReviewDecisionPending, ReviewDecisionStore
 from .review_queue import (
     CaseBatch as QueuedCaseBatch,
 )
@@ -89,8 +91,10 @@ from .review_ui import (
     ParentAccountNoActiveChildren,
     ProfileUpdateOverviewRow,
     ResponseEmail,
+    ReviewAnswer,
     ReviewChoice,
     ReviewEvent,
+    ReviewQuestion,
     ReviewQueueSnapshot,
     ReviewUI,
     ScalarComparison,
@@ -1305,6 +1309,7 @@ class InteractiveProfileUpdateProcessor:
         now: datetime | None = None,
         participant_user_provisioning: ParticipantUserProvisioningService | None = None,
         provisioning_environment: dict[str, str] | None = None,
+        pause_after_question: bool = False,
     ):
         self.client = client
         if ui is None:
@@ -1329,8 +1334,13 @@ class InteractiveProfileUpdateProcessor:
         self._case_pending = False
         self._blank_pending_source_ids: set[str] = set()
         self._notation_cleanup_reminders: set[str] = set()
+        self._decision_store: ReviewDecisionStore | None = None
+        self._decision_session_id = ""
+        self._decision_question_counts: dict[str, int] = {}
+        self._active_case_id = ""
         self.participant_user_provisioning = participant_user_provisioning
         self.provisioning_environment = provisioning_environment
+        self.pause_after_question = pause_after_question
 
     def prepare_review_queue(
         self, rows: list[dict[str, str]], artifact_dir: Path
@@ -1444,7 +1454,7 @@ class InteractiveProfileUpdateProcessor:
     def _ask_choice(self, question: ChoiceQuestion) -> str:
         """Ask a choice question and reject a mismatched UI answer."""
         self._publish_queue_snapshot()
-        answer = self.ui.ask(question)
+        answer = self._ask_durably(question)
         if not isinstance(answer, ChoiceAnswer):
             raise UnsupportedReviewInteractionError(
                 f"ChoiceQuestion requires ChoiceAnswer, got {type(answer).__name__}."
@@ -1459,7 +1469,7 @@ class InteractiveProfileUpdateProcessor:
     def _ask_free_text(self, question: FreeTextQuestion) -> str:
         """Ask a free-text question and reject a mismatched UI answer."""
         self._publish_queue_snapshot()
-        answer = self.ui.ask(question)
+        answer = self._ask_durably(question)
         if not isinstance(answer, FreeTextAnswer):
             raise UnsupportedReviewInteractionError(
                 f"FreeTextQuestion requires FreeTextAnswer, got {type(answer).__name__}."
@@ -1469,12 +1479,49 @@ class InteractiveProfileUpdateProcessor:
     def _acknowledge(self, question: AcknowledgementQuestion) -> None:
         """Pause for acknowledgement and reject a mismatched UI answer."""
         self._publish_queue_snapshot()
-        answer = self.ui.ask(question)
+        answer = self._ask_durably(question)
         if not isinstance(answer, AcknowledgementAnswer):
             raise UnsupportedReviewInteractionError(
                 "AcknowledgementQuestion requires AcknowledgementAnswer, got "
                 f"{type(answer).__name__}."
             )
+
+    def _ask_durably(self, question: ReviewQuestion):
+        """Persist the exact question before showing it and save its answer."""
+        if self._decision_store is None:
+            return self.ui.ask(question)
+        question_data = _decision_question_data(question)
+        fingerprint = hashlib.sha256(
+            json.dumps(question_data, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:20]
+        occurrence = self._decision_question_counts.get(fingerprint, 0)
+        self._decision_question_counts[fingerprint] = occurrence + 1
+        question_id = f"{self._active_case_id}:{fingerprint}:{occurrence}"
+        pending = self._decision_store.save_question(
+            self._decision_session_id,
+            question_id,
+            self._active_case_id or "",
+            question_data,
+        )
+        saved = self._decision_store.get_answer(pending.session_id, question_id)
+        if self.pause_after_question and saved is not None:
+            return _restore_decision_answer(question, saved)
+        if self.pause_after_question and saved is None:
+            raise ReviewDecisionPending(pending)
+        answer = self.ui.ask(question)
+        answer_data = _decision_answer_data(answer)
+        self._decision_store.validate_answer(question_data, answer_data)
+        self._decision_store.submit_answer(
+            pending.session_id,
+            question_id,
+            answer_data,
+            (
+                f"{pending.session_id}:{question_id}"
+                if self.pause_after_question
+                else str(uuid4())
+            ),
+        )
+        return answer
 
     def resolve_missing_submission_accounts(
         self, submission_ids: Collection[str] | None = None
@@ -1633,6 +1680,11 @@ class InteractiveProfileUpdateProcessor:
         audit_path = artifact_dir / "review_audit.jsonl"
         response_path = artifact_dir / "response_emails.txt"
         queue_path = artifact_dir / "review_queue.json"
+        self._decision_store = ReviewDecisionStore(
+            artifact_dir / "review_decisions.sqlite3"
+        )
+        decision_store = self._decision_store
+        self._decision_session_id = artifact_dir.name or str(artifact_dir.resolve())
         if self._queue_store is None:
             # Direct callers receive the same public contract as the workflow.
             self.prepare_review_queue(rows, artifact_dir)
@@ -1656,6 +1708,8 @@ class InteractiveProfileUpdateProcessor:
             with _AuditWriter(audit_path, lambda: datetime.now(UTC)) as audit:
                 self._audit = audit
                 for batch in batches:
+                    self._active_case_id = batch.case_id
+                    self._decision_question_counts = {}
                     queued_batch = self._queued_batch(batch)
                     if (
                         queued_batch is not None
@@ -1674,6 +1728,20 @@ class InteractiveProfileUpdateProcessor:
                         and not blockers
                     ):
                         self._show_blocked_queue_batch(queued_batch, blockers)
+                        pending += 1
+                        continue
+                    claimed = decision_store.claim_case(
+                        batch.case_id, self._decision_session_id
+                    )
+                    if not claimed:
+                        self._display_event(
+                            WarningNotice(
+                                styled(
+                                    f"Case {batch.case_number or batch.case_id} is "
+                                    "currently claimed by another review session."
+                                )
+                            )
+                        )
                         pending += 1
                         continue
                     try:
@@ -1719,9 +1787,14 @@ class InteractiveProfileUpdateProcessor:
                         if isinstance(error, ProcessingError):
                             raise
                         raise ProcessingError(str(error)) from error
+                    finally:
+                        decision_store.release_case(
+                            batch.case_id, self._decision_session_id
+                        )
                     completed += 1
                     pending += int(is_pending)
         finally:
+            self._active_case_id = ""
             self._audit = None
             self._review_rows = None
         return ProcessingResult(
@@ -7740,3 +7813,62 @@ def _contact_summary(contact: dict[str, Any] | None) -> str:
         if value
     ]
     return ", ".join(details) or "(blank)"
+
+
+def _decision_question_data(question: ReviewQuestion) -> dict[str, Any]:
+    """Return a JSON-safe snapshot of one renderer-neutral question."""
+    kind = (
+        "choice"
+        if isinstance(question, ChoiceQuestion)
+        else "free_text"
+        if isinstance(question, FreeTextQuestion)
+        else "acknowledgement"
+    )
+    return json.loads(
+        json.dumps({"kind": kind, "question": asdict(question)}, default=_json_value)
+    )
+
+
+def _decision_answer_data(answer: ReviewAnswer) -> dict[str, Any]:
+    """Return the stable part of one typed answer for durable storage."""
+    if isinstance(answer, ChoiceAnswer):
+        return {"kind": "choice", "key": answer.choice.key}
+    if isinstance(answer, FreeTextAnswer):
+        return {"kind": "free_text", "text": answer.text}
+    if isinstance(answer, AcknowledgementAnswer):
+        return {"kind": "acknowledgement"}
+    raise UnsupportedReviewInteractionError(
+        f"Unsupported answer type: {type(answer).__name__}."
+    )
+
+
+def _restore_decision_answer(
+    question: ReviewQuestion, answer: dict[str, Any]
+) -> ReviewAnswer:
+    """Rebuild a validated typed answer from its durable representation."""
+    if isinstance(question, ChoiceQuestion):
+        choice = next(
+            (item for item in question.choices if item.key == answer.get("key")), None
+        )
+        if answer.get("kind") != "choice" or choice is None:
+            raise UnsupportedReviewInteractionError(
+                "Saved answer is not available for the current question."
+            )
+        return ChoiceAnswer(choice)
+    if isinstance(question, FreeTextQuestion) and answer.get("kind") == "free_text":
+        return FreeTextAnswer(answer["text"])
+    if (
+        isinstance(question, AcknowledgementQuestion)
+        and answer.get("kind") == "acknowledgement"
+    ):
+        return AcknowledgementAnswer()
+    raise UnsupportedReviewInteractionError(
+        "Saved answer type does not match the current question."
+    )
+
+
+def _json_value(value: Any) -> Any:
+    """Convert enum values inside typed question snapshots to JSON scalars."""
+    if isinstance(value, StrEnum):
+        return value.value
+    raise TypeError(f"Cannot serialize {type(value).__name__} in a review question.")
