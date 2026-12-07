@@ -272,6 +272,12 @@ Stage New company profile submissions in a read-only CSV:
 uv run aisc_salesforce stage-profile-updates
 ```
 
+The selected target is Google Cloud Run with IAP, Secret Manager, Cloud Storage,
+and Cloud SQL for PostgreSQL. The current CLI still records unverified reviewer
+identity as `unknown`; complete the database migration, access setup, and
+Salesforce sandbox checks before live use. See the
+[hosting and identity operator instructions](docs/usage.md#hosting-identity-secrets-and-durable-artifacts-issue-126).
+
 Create/reuse Cases, publish a fresh staging CSV, and review it interactively:
 
 ```bash

@@ -242,6 +242,43 @@ recognizes them when comments explicitly describe a scope change.
 
 ## R
 
+**Verified reviewer identity**
+
+: A human identity established by a trusted identity provider and recorded
+  separately from the Salesforce API run-as user. CLI review currently records
+  `unknown` because no verified identity provider is configured.
+
+**Cloud Run**
+
+: Google Cloud's managed service for running containerized applications. The
+  selected hosting target for a future staff-only Profile Update service.
+
+**Cloud Storage**
+
+: Google Cloud's object storage service. The selected destination for durable
+  Profile Update session files with staff and service-account access controls.
+
+**Cloud SQL**
+
+: Google Cloud's managed relational database service. PostgreSQL is selected
+  for durable review decisions and Case claims shared by the service workers.
+
+**Secret Manager**
+
+: Google Cloud's managed secrets service. The selected store for Salesforce
+  client credentials used by the deployed service.
+
+**Identity-Aware Proxy (IAP)**
+
+: Google Cloud's access layer for staff applications. The selected mechanism
+  for requiring individual Google Workspace sign-in to a future Cloud Run UI.
+
+**Durable review artifacts**
+
+: The Profile Update queue, audit, response text, and decision database needed
+  to resume or inspect a review. They must be stored with staff access controls
+  and persistence across restarts before browser handoff.
+
 **Review queue**
 
 : The `review_queue.json` file created for an interactive Profile Update

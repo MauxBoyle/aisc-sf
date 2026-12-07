@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -82,7 +83,7 @@ def scan_yoshki_accounts(
         report(f"Scanning Account {index}/{len(accounts)}: {name}")
         if not website:
             failures.append(f"{name}: website is blank")
-            report(f"  Skipped: website is blank")
+            report("  Skipped: website is blank")
             continue
         url = website if urlparse(website).scheme else f"https://{website}"
         parsed_url = urlparse(url)
