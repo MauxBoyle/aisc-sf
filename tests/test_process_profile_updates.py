@@ -25,6 +25,7 @@ from aisc_salesforce.process_profile_updates import (
     ProcessingInterrupted,
     ProfileUpdateProcessingWorkflow,
     ReviewDecision,
+    ReviewDecisionPending,
     _ContactWorkItem,
     build_case_batches,
     format_response_emails,
@@ -33,6 +34,7 @@ from aisc_salesforce.process_profile_updates import (
     read_staged_profile_updates,
 )
 from aisc_salesforce.profile_updates import AutomationCounts
+from aisc_salesforce.review_decisions import ReviewDecisionStore
 from aisc_salesforce.review_queue import (
     QueueStatus,
     ReviewQueueStore,
@@ -6390,3 +6392,34 @@ def test_interruption_during_email_confirmation_is_also_retryable(tmp_path):
     assert '"result": "interrupted"' in audit_text
     assert not any(item[0] == "Company_Profile_Change__c" for item in client.updated)
     assert ("Case", "case-1", {"Status": "Pending"}) in client.updated
+
+
+def test_paused_question_resumes_after_processor_restart(tmp_path):
+    row = staged_row(revised_company_name="New Name")
+    client = FakeClient()
+    processor = InteractiveProfileUpdateProcessor(
+        client, now=NOW, pause_after_question=True
+    )
+
+    with pytest.raises(ReviewDecisionPending) as paused:
+        processor.review([row], tmp_path)
+
+    first = paused.value.pending
+    question = first.question
+    detail = question["question"]
+    selected = detail["default_key"] or detail["choices"][0]["key"]
+    answer = {"kind": "choice", "key": selected}
+    store = ReviewDecisionStore(tmp_path / "review_decisions.sqlite3")
+    store.validate_answer(question, answer)
+    store.submit_answer(
+        first.session_id, first.question_id, answer, "reviewer-request-1"
+    )
+
+    resumed = InteractiveProfileUpdateProcessor(
+        client, now=NOW, pause_after_question=True
+    )
+    resumed.load_review_queue([row], tmp_path, resume=True)
+    result = resumed.review([row], tmp_path)
+
+    assert result.pending_batches in {0, 1}
+    assert store.get_answer(first.session_id, first.question_id) == answer

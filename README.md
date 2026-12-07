@@ -725,6 +725,16 @@ uv run aisc_salesforce process-profile-updates \
   --output-dir /secure/staged-profile-updates
 ```
 
+Each reviewed session also contains `review_decisions.sqlite3`. It saves typed
+questions before display, validates and deduplicates submitted answers, and
+claims a Case while it is being reviewed. In a paused review, submitted answers
+survive a process restart and are replayed after Salesforce is refreshed. The
+normal CLI continues to prompt interactively through the same database service.
+Other Python review interfaces can set
+`pause_after_question=True`, receive `ReviewDecisionPending`, submit its
+question's answer through `ReviewDecisionStore`, and resume the same session.
+All workers must use the same durable SQLite file for coordination.
+
 On a supported interactive terminal, review output uses a small semantic color
 palette while keeping every existing label: submitted values are bright green,
 script-supplemented values and `Note` lines are bright yellow, warnings and
