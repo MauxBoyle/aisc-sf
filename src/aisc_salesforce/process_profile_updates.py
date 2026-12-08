@@ -6195,21 +6195,28 @@ class InteractiveProfileUpdateProcessor:
         outcome = self._batch_outcomes(batch).get(outcome_key)
         if outcome is None:
             if confirm_used:
-                choice = self._ask_choice(
+                prompt = styled(
+                    "Did you add f.k.a. to the Salesforce Case for this company-name change? "
+                    if notation == "f.k.a."
+                    else "Was the temporary notation ",
+                    *(() if notation == "f.k.a." else (ValueFragment(notation),)),
+                    *(
+                        ()
+                        if notation == "f.k.a."
+                        else (" used in Salesforce for this Case? ",)
+                    ),
+                )
+                used = self._ask_choice(
                     ChoiceQuestion(
-                        styled(
-                            "Was the temporary notation ",
-                            ValueFragment(notation),
-                            " used in Salesforce for this Case? ",
-                        ),
+                        prompt,
                         (
-                            ReviewChoice("used", "yes, it was used"),
-                            ReviewChoice("not_used", "no, it was not used"),
+                            ReviewChoice("yes", "yes"),
+                            ReviewChoice("no", "no"),
                         ),
-                        styled("Choose whether this temporary notation was used."),
+                        styled("Answer yes or no."),
                     )
                 )
-                outcome = choice
+                outcome = "used" if used == "yes" else "not_used"
             else:
                 # Temporary notations apply only while a future change is pending.
                 # Save an explicit state without consuming an unrelated UI answer.

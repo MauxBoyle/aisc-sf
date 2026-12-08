@@ -310,10 +310,37 @@ class CLIReviewUI:
             aliases = {
                 alias.casefold(): choice
                 for choice in question.choices
-                for alias in (choice.key, choice.label, *choice.shortcuts)
+                for alias in (
+                    choice.key,
+                    choice.label,
+                    *choice.shortcuts,
+                    *(("y",) if choice.key.casefold() == "yes" else ()),
+                    *(("n",) if choice.key.casefold() == "no" else ()),
+                )
             }
+            prompt = _styled_text(question.prompt)
+            rendered_choices = []
+            for choice in question.choices:
+                aliases_for_choice = list(choice.shortcuts)
+                if choice.key.casefold() == "yes":
+                    aliases_for_choice.append("y")
+                elif choice.key.casefold() == "no":
+                    aliases_for_choice.append("n")
+                suffix = (
+                    f" (also {', '.join(aliases_for_choice)})"
+                    if aliases_for_choice
+                    else ""
+                )
+                rendered_choices.append(f"{choice.key}: {choice.label}{suffix}")
+            choices = "; ".join(rendered_choices)
+            default = (
+                f" Default: {question.default_key}."
+                if question.default_key is not None
+                else ""
+            )
+            prompt.append(f" Choices: {choices}.{default}")
             while True:
-                raw = self.input_fn(self._render(_styled_text(question.prompt)))
+                raw = self.input_fn(self._render(prompt))
                 normalized = raw.strip().casefold()
                 if not normalized and question.default_key is not None:
                     normalized = question.default_key.casefold()
@@ -328,10 +355,15 @@ class CLIReviewUI:
                 )
         if isinstance(question, FreeTextQuestion):
             return FreeTextAnswer(
-                self.input_fn(self._render(_styled_text(question.prompt)))
+                self.input_fn(
+                    self._render(_styled_text(question.prompt)) + " Enter text: "
+                )
             )
         if isinstance(question, AcknowledgementQuestion):
-            self.input_fn(self._render(_styled_text(question.prompt)))
+            self.input_fn(
+                self._render(_styled_text(question.prompt))
+                + " Press Enter to continue: "
+            )
             return AcknowledgementAnswer()
         raise UnsupportedReviewInteractionError(
             f"CLIReviewUI cannot ask {type(question).__name__}."

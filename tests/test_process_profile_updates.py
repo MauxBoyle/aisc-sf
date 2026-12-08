@@ -358,11 +358,12 @@ def test_new_contact_title_reconciliation_combines_distinct_titles(titles, expec
         staged_row(),
         proposals={
             "title": {
-                value: [source]
-                for value, source in zip(titles, sources, strict=True)
+                value: [source] for value, source in zip(titles, sources, strict=True)
             }
         },
-        source_keys={(source.kind, source.role, source.submission_id) for source in sources},
+        source_keys={
+            (source.kind, source.role, source.submission_id) for source in sources
+        },
     )
     assert len(item.proposals["title"]) == len(set(titles))
 
@@ -372,8 +373,7 @@ def test_new_contact_title_reconciliation_combines_distinct_titles(titles, expec
 
     assert item.reconciled["title"] == expected
     assert item.proposals["title"] == {
-        title: [source]
-        for title, source in zip(titles, sources, strict=True)
+        title: [source] for title, source in zip(titles, sources, strict=True)
     }
 
 
@@ -442,9 +442,7 @@ def test_confirmed_new_contact_keeps_queue_identity_across_related_batches(tmp_p
         identity_confirmed=True,
     )
     manifest = build_review_queue(rows, now=NOW)
-    processor._queue_store = ReviewQueueStore(
-        tmp_path / "review_queue.json", manifest
-    )
+    processor._queue_store = ReviewQueueStore(tmp_path / "review_queue.json", manifest)
 
     processor._include_shared_contact_field_proposals(item)
     home_account_id = processor._contact_owner_account_id(
@@ -1906,7 +1904,7 @@ def test_future_effective_date_is_recorded_on_company_name_handoff(tmp_path):
     client = FakeClient()
     processor = InteractiveProfileUpdateProcessor(
         client,
-        input_fn=Feeder(["yes", "not_used", "yes"]),
+        input_fn=Feeder(["yes", "no", "yes"]),
         output_fn=lambda message: None,
         now=NOW,
     )
@@ -1974,7 +1972,7 @@ def test_future_change_requires_notion_confirmation_and_records_notation(
     tmp_path, change, notation_prompt, cleanup
 ):
     row = staged_row(effective_date="2027-01-15", **change)
-    ui = FutureChangeFollowupUI(["continue", "yes", "used", "yes"])
+    ui = FutureChangeFollowupUI(["continue", "yes", "yes", "yes"])
     client = FakeClient()
     processor = InteractiveProfileUpdateProcessor(client, ui=ui, now=NOW)
 
@@ -1990,6 +1988,8 @@ def test_future_change_requires_notion_confirmation_and_records_notation(
     assert "Notion task" in questions[1]
     assert "00010001" in questions[1]
     assert notation_prompt in questions[2]
+    if notation_prompt == "f.k.a.":
+        assert "Did you add f.k.a. to the Salesforce Case" in questions[2]
     assert "sent the participant the plan" in questions[3]
     manifest = read_review_queue(tmp_path / "review_queue.json")
     outcomes = dict(manifest.batches[0].outcomes)
@@ -2012,7 +2012,7 @@ def test_future_change_requires_notion_confirmation_and_records_notation(
 def test_case_stays_pending_until_future_change_plan_is_confirmed_sent(tmp_path):
     row = staged_row(effective_date="2027-01-15", revised_company_name="Acme Steel LLC")
     client = FakeClient()
-    first_ui = FutureChangeFollowupUI(["continue", "yes", "not_used", "no"])
+    first_ui = FutureChangeFollowupUI(["continue", "yes", "no", "no"])
     first = InteractiveProfileUpdateProcessor(client, ui=first_ui, now=NOW)
 
     result = first.review([row], tmp_path)
@@ -2070,7 +2070,7 @@ def test_future_change_declined_notion_task_stays_pending_and_retryable(tmp_path
         == "New"
     )
 
-    retry_ui = FutureChangeFollowupUI(["continue", "yes", "not_used", "yes"])
+    retry_ui = FutureChangeFollowupUI(["continue", "yes", "no", "yes"])
     retry = InteractiveProfileUpdateProcessor(client, ui=retry_ui, now=NOW)
     retry.load_review_queue([row], tmp_path, resume=True)
     retry.review([row], tmp_path)
@@ -2118,7 +2118,7 @@ def test_confirmed_future_task_is_not_asked_again_after_interruption(tmp_path):
         read_review_queue(tmp_path / "review_queue.json").batches[0].outcomes
     )
     assert outcomes["future_change_task"] == "created"
-    retry_ui = FutureChangeFollowupUI(["continue", "not_used", "yes"])
+    retry_ui = FutureChangeFollowupUI(["continue", "no", "yes"])
     retry = InteractiveProfileUpdateProcessor(client, ui=retry_ui, now=NOW)
     retry.load_review_queue([row], tmp_path, resume=True)
     retry.review([row], tmp_path)
@@ -4011,8 +4011,7 @@ def test_interruption_during_contact_field_review_is_audited_before_any_write(tm
         .splitlines()
     ]
     assert any(
-        entry["action"] == "review Contact Title"
-        and entry["result"] == "interrupted"
+        entry["action"] == "review Contact Title" and entry["result"] == "interrupted"
         for entry in entries
     )
     assert ("Case", "case-1", {"Status": "Pending"}) in client.updated
@@ -6409,7 +6408,7 @@ def test_paused_question_resumes_after_processor_restart(tmp_path):
     detail = question["question"]
     selected = detail["default_key"] or detail["choices"][0]["key"]
     answer = {"kind": "choice", "key": selected}
-    store = ReviewDecisionStore(tmp_path / "review_decisions.sqlite3")
+    store = ReviewDecisionStore(tmp_path.parent / "review_decisions.sqlite3")
     store.validate_answer(question, answer)
     store.submit_answer(
         first.session_id, first.question_id, answer, "reviewer-request-1"

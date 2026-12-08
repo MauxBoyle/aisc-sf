@@ -635,6 +635,10 @@ succeeds, so a failed run cannot leave a partial snapshot.
 
 ### Interactive Profile Update processing
 
+Interactive prompts list their choices and defaults, accept case-insensitive
+answers (including `y`/`n` for yes/no), and repeat after invalid input. See the
+[answer conventions and notation cleanup instructions](docs/usage.md#interactive-answer-conventions).
+
 The review lets Garrett decide routine Contact and Account-role changes. It
 routes company-name, facility-address, ownership, incomplete submitter identity,
 conflicting names on one email, email-domain changes, and Portal User
