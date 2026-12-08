@@ -13,8 +13,10 @@ from aisc_salesforce.process_profile_updates import (
 from aisc_salesforce.review_queue import build_review_queue
 from aisc_salesforce.review_ui import (
     AcknowledgementAnswer,
+    AcknowledgementQuestion,
     ChoiceAnswer,
     ChoiceQuestion,
+    FreeTextQuestion,
     Heading,
     MappingComparison,
     MappingComparisonRow,
@@ -301,7 +303,62 @@ def test_cli_renders_choice_context_after_queue_status_and_before_prompt():
         "\n----\nRecovery context\n----",
         "\nEmail\nCurrent Salesforce value: (blank)\nProposed value: new@example.com",
     ]
-    assert prompts == ["Continue: "]
+    assert prompts == ["Continue:  Choices: continue: continue."]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"), [("y", "yes"), ("YES", "yes"), ("n", "no"), ("No", "no")]
+)
+def test_cli_yes_no_aliases_are_case_insensitive(answer, expected):
+    ui = CLIReviewUI(input_fn=lambda prompt: answer, output_fn=lambda message: None)
+    question = ChoiceQuestion(
+        styled("Update the Account? "),
+        (ReviewChoice("yes", "yes"), ReviewChoice("no", "no")),
+        styled("Answer yes or no."),
+    )
+
+    result = ui.ask(question)
+
+    assert isinstance(result, ChoiceAnswer)
+    assert result.choice.key == expected
+
+
+def test_cli_choice_prompt_shows_labels_shortcuts_and_default_and_retries():
+    output = []
+    answers = iter(["invalid", ""])
+    rendered_prompts = []
+    ui = CLIReviewUI(
+        input_fn=lambda prompt: rendered_prompts.append(prompt) or next(answers),
+        output_fn=output.append,
+    )
+    question = ChoiceQuestion(
+        styled("Continue? "),
+        (ReviewChoice("continue", "continue", ("c",)), ReviewChoice("quit", "quit")),
+        styled("Choose a listed option."),
+        default_key="continue",
+    )
+
+    result = ui.ask(question)
+
+    assert isinstance(result, ChoiceAnswer)
+    assert result.choice.key == "continue"
+    assert "continue: continue (also c); quit: quit" in rendered_prompts[0]
+    assert "Default: continue." in rendered_prompts[0]
+    assert output == ["Choose a listed option."]
+
+
+def test_cli_free_text_and_acknowledgement_prompts_explain_input():
+    prompts = []
+    ui = CLIReviewUI(input_fn=lambda prompt: prompts.append(prompt) or "sample")
+
+    ui.ask(FreeTextQuestion(styled("Certification ID:")))
+    answer = ui.ask(AcknowledgementQuestion(styled("Email sent.")))
+
+    assert prompts == [
+        "Certification ID: Enter text: ",
+        "Email sent. Press Enter to continue: ",
+    ]
+    assert isinstance(answer, AcknowledgementAnswer)
 
 
 def test_cli_renders_parent_conflict_no_active_child_and_hierarchy_events():

@@ -972,6 +972,21 @@ Populated Key Data fields remain visible in their normal CSV columns and in
 
 ## Process Profile Updates command
 
+### Interactive answer conventions
+
+At each choice prompt, the command lists the accepted key and its meaning;
+shortcuts appear beside the choice. Enter a listed key, label, or shortcut.
+Answers are case-insensitive, and yes/no questions also accept `y` and `n`.
+When a default is shown, press Enter to choose it. Invalid answers display a
+message and repeat the same question; they do not advance the review.
+
+Prompts that collect a value say `Enter text`, and pauses that only need an
+acknowledgment say `Press Enter to continue`. For future company-name changes,
+the command asks whether `f.k.a.` was added to the Salesforce Case. If yes, the
+session records the existing `used` outcome and reminds the operator to remove
+it after the first subsequent Audit Review changes from In Progress to
+Completed.
+
 ### Blank submissions
 
 For a Key Data submission marked as having no update content, review shows

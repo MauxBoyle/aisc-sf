@@ -290,3 +290,13 @@ recognizes them when comments explicitly describe a scope change.
 
 : One row in the staged Profile Updates CSV. It may represent one submission or
   several compatible submissions grouped by Account and submitter email.
+
+## T
+
+**Temporary notation**
+
+: A short-term phrase added to a Salesforce Case or Account context while a
+  future change is pending. For company-name changes, `f.k.a.` is removed after
+  the first subsequent Audit Review changes from In Progress to Completed.
+  For facility-address changes, `(pending address change)` is removed shortly
+  after the scheduled auditor visit.
