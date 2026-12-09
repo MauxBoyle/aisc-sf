@@ -140,6 +140,426 @@ CSV_COLUMNS = [
     *(column for role in ACCOUNT_ROLE_DEFINITIONS for column in _role_columns(role)),
 ]
 
+COMPANION_COLUMNS = {
+    "accounts.csv": (
+        "staging_row_id",
+        "case_id",
+        "case_number",
+        "account_id",
+        "certification_id",
+        "field_api_name",
+        "current_value",
+        "submitted_value",
+        "proposed_value",
+        "value_source",
+        "source_submission_ids",
+    ),
+    "existing_contacts.csv": (
+        "staging_row_id",
+        "case_id",
+        "case_number",
+        "account_id",
+        "certification_id",
+        "contact_id",
+        "first_name",
+        "last_name",
+        "title",
+        "email",
+        "phone",
+        "source_submission_ids",
+    ),
+    "proposed_people.csv": (
+        "staging_row_id",
+        "case_id",
+        "case_number",
+        "account_id",
+        "certification_id",
+        "person_id",
+        "selected_contact_id",
+        "resolution_classification",
+        "current_first_name",
+        "proposed_first_name",
+        "first_name_source",
+        "current_last_name",
+        "proposed_last_name",
+        "last_name_source",
+        "current_title",
+        "proposed_title",
+        "title_source",
+        "current_email",
+        "proposed_email",
+        "email_source",
+        "current_phone",
+        "proposed_phone",
+        "phone_source",
+        "source_submission_ids",
+        "source_roles",
+    ),
+    "role_assignments.csv": (
+        "staging_row_id",
+        "case_id",
+        "case_number",
+        "account_id",
+        "certification_id",
+        "role",
+        "current_contact_id",
+        "proposed_contact_id",
+        "proposed_person_id",
+        "assignment_status",
+        "operator_review_required",
+        "source_submission_ids",
+    ),
+    "identity_warnings.csv": (
+        "staging_row_id",
+        "case_id",
+        "case_number",
+        "account_id",
+        "certification_id",
+        "person_id",
+        "warning_type",
+        "message",
+        "resolution_classification",
+        "selected_contact_id",
+        "candidate_contact_ids",
+        "source_submission_ids",
+        "source_roles",
+    ),
+}
+
+
+def _staging_row_id(row: dict[str, str]) -> str:
+    """Return a stable key for a staged submission group.
+
+    The ordered Salesforce submission IDs identify the group. If submissions
+    are merged, this key represents the whole merged group and changes when
+    membership or ordering changes; it is not a Salesforce ID or permanent key.
+    """
+    return "+".join(json.loads(row.get("source_submission_ids", "[]")))
+
+
+def _build_companion_rows(
+    row: dict[str, str],
+    records: list[dict[str, Any]],
+    accounts_by_id: dict[str, dict[str, Any]],
+    all_accounts_by_id: dict[str, dict[str, Any]],
+    contacts: list[dict[str, Any]],
+    direct_children_by_parent: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, str]]]:
+    """Shape supplemental review rows from records already read for staging."""
+    source_ids = row.get("source_submission_ids", "[]")
+    base = {
+        "staging_row_id": _staging_row_id(row),
+        "case_id": row.get("case_id", ""),
+        "case_number": row.get("case_number", ""),
+        "account_id": row.get("account_id", ""),
+        "certification_id": row.get("certification_id", ""),
+        "source_submission_ids": source_ids,
+    }
+    output = {name: [] for name in COMPANION_COLUMNS}
+    account_id = row.get("account_id", "")
+    account = accounts_by_id.get(account_id, {})
+    merged = _merge_records(records)
+    explicit_fields = [
+        ("Name", "Revised_Company_Name__c", "revised_company_name"),
+        ("Company_Owner__c", "Revised_Company_Owner__c", "revised_company_owner"),
+        ("BillingStreet", "Revised_Facility_Street__c", "revised_facility_street"),
+        ("BillingCity", "Revised_Facility_City__c", "revised_facility_city"),
+        ("BillingState", "Revised_Facility_State__c", "revised_facility_state"),
+        ("BillingPostalCode", "Revised_Facility_Zip__c", "revised_facility_zip"),
+        ("BillingCountry", "Revised_Facility_Country__c", "revised_facility_country"),
+    ]
+    affected_accounts = _affected_accounts(
+        account,
+        account_id,
+        direct_children_by_parent.get(account_id, []),
+    )
+    # For a parent submission routed to qualifying children, retain the parent
+    # as context for submitted Account fields and address fallbacks. If staging
+    # selected no affected Accounts, do not manufacture a parent target.
+    account_value_targets = ([account] if account and affected_accounts else []) + [
+        item for item in affected_accounts if _clean_text(item.get("Id")) != account_id
+    ]
+    for affected in account_value_targets:
+        affected_id = _clean_text(affected.get("Id"))
+        is_submission_account = affected_id == account_id
+        account_proposals = {
+            current_field: (submitted_field, staged_field)
+            for current_field, submitted_field, staged_field in explicit_fields
+        }
+        for current_field, current_value in affected.items():
+            if current_field == "Id":
+                continue
+            submitted_field, staged_field = account_proposals.get(
+                current_field, ("", "")
+            )
+            submitted = bool(
+                is_submission_account
+                and submitted_field
+                and _has_value(merged.get(submitted_field))
+            )
+            is_address = submitted_field.startswith("Revised_Facility_")
+            any_address_submitted = any(
+                is_submission_account and _has_value(merged.get(field))
+                for field in (
+                    "Revised_Facility_Street__c",
+                    "Revised_Facility_City__c",
+                    "Revised_Facility_State__c",
+                    "Revised_Facility_Zip__c",
+                    "Revised_Facility_Country__c",
+                )
+            )
+            supplied_for_review = submitted or (is_address and any_address_submitted)
+            proposed_value = row.get(staged_field, "") if supplied_for_review else ""
+            source = (
+                "submitted"
+                if submitted
+                else "existing_fallback"
+                if is_address and any_address_submitted and _has_value(current_value)
+                else "not_submitted"
+            )
+            output["accounts.csv"].append(
+                {
+                    **base,
+                    "account_id": affected_id,
+                    "certification_id": _clean_text(
+                        affected.get("Certification_ID__c")
+                    ),
+                    "field_api_name": current_field,
+                    "current_value": _display_value(current_value),
+                    "submitted_value": _display_value(merged.get(submitted_field))
+                    if submitted
+                    else "",
+                    "proposed_value": proposed_value,
+                    "value_source": source,
+                }
+            )
+    affected_ids = {_clean_text(item.get("Id")) for item in affected_accounts}
+    for contact in contacts:
+        if _clean_text(contact.get("AccountId")) in affected_ids:
+            output["existing_contacts.csv"].append(
+                {
+                    **base,
+                    "account_id": _clean_text(contact.get("AccountId")),
+                    "certification_id": _clean_text(
+                        all_accounts_by_id.get(
+                            _clean_text(contact.get("AccountId")), {}
+                        ).get("Certification_ID__c")
+                    ),
+                    "contact_id": _clean_text(contact.get("Id")),
+                    "first_name": _display_value(contact.get("FirstName")),
+                    "last_name": _display_value(contact.get("LastName")),
+                    "title": _display_value(contact.get("Title")),
+                    "email": _display_value(contact.get("Email")),
+                    "phone": _display_value(contact.get("Phone")),
+                }
+            )
+
+    resolutions = json.loads(row.get("contact_resolutions", "[]") or "[]")
+    role_person: dict[str, tuple[str, str, str]] = {}
+    for index, resolution in enumerate(resolutions, start=1):
+        proposals = resolution.get("field_proposals", [])
+        sources = resolution.get("sources", [])
+        roles = list(
+            dict.fromkeys(
+                source.get("role", "") for source in sources if source.get("role")
+            )
+        )
+        selected = resolution.get("selected_contact") or {}
+        selected_id = _clean_text(selected.get("Id"))
+        person_id = f"{_staging_row_id(row)}:person:{index}"
+        for role in roles:
+            role_person[role] = (
+                person_id,
+                selected_id,
+                _clean_text(resolution.get("classification")),
+            )
+        submitted_by_field: dict[str, list[tuple[str, str]]] = {}
+        for proposal in proposals:
+            source_role = _clean_text(proposal.get("source", {}).get("role"))
+            for key, value in proposal.get("submitted", {}).items():
+                if _has_value(value):
+                    submitted_by_field.setdefault(key, []).append(
+                        (source_role, _display_value(value))
+                    )
+        person = {
+            **base,
+            "person_id": person_id,
+            "selected_contact_id": selected_id,
+            "resolution_classification": _clean_text(resolution.get("classification")),
+            "source_submission_ids": json.dumps(
+                list(
+                    dict.fromkeys(
+                        s.get("submission_id", "")
+                        for s in sources
+                        if s.get("submission_id")
+                    )
+                ),
+                ensure_ascii=False,
+            ),
+            "source_roles": json.dumps(roles, ensure_ascii=False),
+        }
+        for field in ("first_name", "last_name", "title", "email", "phone"):
+            api_field = {
+                "first_name": "FirstName",
+                "last_name": "LastName",
+                "title": "Title",
+                "email": "Email",
+                "phone": "Phone",
+            }[field]
+            current_value = _display_value(selected.get(api_field))
+            field_values = list(
+                dict.fromkeys(value for _, value in submitted_by_field.get(field, []))
+            )
+            conflicting = len(field_values) > 1
+            submitted_value = field_values[0] if len(field_values) == 1 else ""
+            proposed_value = submitted_value or current_value
+            person[f"current_{field}"] = current_value
+            person[f"proposed_{field}"] = proposed_value
+            person[f"{field}_source"] = (
+                "submitted"
+                if submitted_value
+                else (
+                    "conflicting_submissions"
+                    if conflicting
+                    else ("existing" if current_value else "not_submitted")
+                )
+            )
+            if conflicting:
+                details = "; ".join(
+                    f"{role or 'submission'}: {value}"
+                    for role, value in submitted_by_field[field]
+                )
+                output["identity_warnings.csv"].append(
+                    {
+                        **base,
+                        "person_id": person_id,
+                        "warning_type": "conflicting_submitted_values",
+                        "message": f"Conflicting {field} values: {details}",
+                        "resolution_classification": person[
+                            "resolution_classification"
+                        ],
+                        "selected_contact_id": selected_id,
+                        "candidate_contact_ids": json.dumps(
+                            [
+                                _clean_text(c.get("Id"))
+                                for c in resolution.get("candidates", [])
+                                if c.get("Id")
+                            ],
+                            ensure_ascii=False,
+                        ),
+                        "source_submission_ids": person["source_submission_ids"],
+                        "source_roles": person["source_roles"],
+                    }
+                )
+        output["proposed_people.csv"].append(person)
+        warnings = list(resolution.get("warnings", []))
+        if person["resolution_classification"] == "ambiguous":
+            warnings.append(
+                "Contact identity is ambiguous and requires operator review."
+            )
+        for warning in dict.fromkeys(warnings):
+            output["identity_warnings.csv"].append(
+                {
+                    **base,
+                    "person_id": person_id,
+                    "warning_type": "identity_resolution",
+                    "message": str(warning),
+                    "resolution_classification": person["resolution_classification"],
+                    "selected_contact_id": selected_id,
+                    "candidate_contact_ids": json.dumps(
+                        [
+                            _clean_text(c.get("Id"))
+                            for c in resolution.get("candidates", [])
+                            if c.get("Id")
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    "source_submission_ids": person["source_submission_ids"],
+                    "source_roles": person["source_roles"],
+                }
+            )
+
+    # Every role on every affected Account is represented, including preserved
+    # roles without a corresponding submitted person.
+    targets = affected_accounts
+    parent_routing_uncertain = (
+        bool(direct_children_by_parent.get(account_id)) and len(targets) > 1
+    )
+    for target in targets:
+        target_id = _clean_text(target.get("Id"))
+        for definition in ACCOUNT_ROLE_DEFINITIONS:
+            prefix = definition.prefix
+            proposed = any(
+                _has_value(_merge_records(records).get(field))
+                for _, field in definition.submitted_fields
+            )
+            lookup = _clean_text(target.get(definition.account_lookup))
+            person_id, proposed_contact, classification = role_person.get(
+                prefix, ("", "", "")
+            )
+            status = (
+                "requires_operator_review"
+                if proposed and parent_routing_uncertain
+                else "unresolved"
+                if proposed and classification in {"ambiguous", "likely_typo"}
+                else (
+                    "proposed_change"
+                    if proposed and proposed_contact != lookup
+                    else "unchanged"
+                    if proposed
+                    else "not_submitted"
+                )
+            )
+            output["role_assignments.csv"].append(
+                {
+                    **base,
+                    "account_id": target_id,
+                    "certification_id": _clean_text(target.get("Certification_ID__c")),
+                    "role": prefix,
+                    "current_contact_id": lookup,
+                    "proposed_contact_id": proposed_contact if proposed else "",
+                    "proposed_person_id": person_id if proposed else "",
+                    "assignment_status": status,
+                    "operator_review_required": "true"
+                    if status == "requires_operator_review"
+                    else "false",
+                }
+            )
+
+    for warning in filter(None, row.get("warnings", "").splitlines()):
+        output["identity_warnings.csv"].append(
+            {
+                **base,
+                "warning_type": "staging",
+                "message": warning,
+                "resolution_classification": "",
+                "selected_contact_id": "",
+                "candidate_contact_ids": "",
+                "person_id": "",
+                "source_roles": "",
+            }
+        )
+    return output
+
+
+def _affected_accounts(
+    account: dict[str, Any],
+    account_id: str,
+    direct_children: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return Accounts selected by the shared main and companion staging rules."""
+    qualifying_children = [
+        child
+        for child in direct_children
+        if _clean_text(child.get("Cert_Certification_Status__c"))
+        in QUALIFYING_CERTIFICATION_STATUSES
+    ]
+    if direct_children:
+        return sorted(
+            qualifying_children, key=lambda value: _clean_text(value.get("Id"))
+        )
+    return [account] if account else []
+
 
 @dataclass
 class StagingResult:
@@ -147,6 +567,7 @@ class StagingResult:
 
     rows: list[dict[str, str]]
     warning_count: int
+    companion_rows: dict[str, list[dict[str, str]]] | None = None
 
 
 @dataclass
@@ -224,8 +645,10 @@ class ProfileUpdateStagingService:
         contacts = self._query_contacts(list(all_accounts_by_id.values()))
         cases = self._query_cases(requested_account_ids)
         grouped = _group_submissions(submissions)
-        rows = [
-            self._build_row(
+        rows: list[dict[str, str]] = []
+        companion_rows = {name: [] for name in COMPANION_COLUMNS}
+        for records in grouped:
+            row = self._build_row(
                 records,
                 accounts_by_id,
                 all_accounts_by_id,
@@ -233,8 +656,17 @@ class ProfileUpdateStagingService:
                 contacts,
                 cases,
             )
-            for records in grouped
-        ]
+            rows.append(row)
+            artifacts = _build_companion_rows(
+                row,
+                records,
+                accounts_by_id,
+                all_accounts_by_id,
+                contacts,
+                direct_children_by_parent,
+            )
+            for name, artifact_rows in artifacts.items():
+                companion_rows[name].extend(artifact_rows)
         rows.sort(
             key=lambda row: (
                 row["earliest_submission_date"],
@@ -245,7 +677,7 @@ class ProfileUpdateStagingService:
         warning_count = sum(
             len(row["warnings"].splitlines()) for row in rows if row["warnings"]
         )
-        return StagingResult(rows, warning_count)
+        return StagingResult(rows, warning_count, companion_rows)
 
     def _query_accounts(
         self, field_name: str, values: list[str]
@@ -313,15 +745,8 @@ class ProfileUpdateStagingService:
             direct_children_by_parent.get(account_id, []),
             key=lambda child: _clean_text(child.get("Id")),
         )
-        affected_accounts = (
-            [
-                child
-                for child in direct_children
-                if _clean_text(child.get("Cert_Certification_Status__c"))
-                in QUALIFYING_CERTIFICATION_STATUSES
-            ]
-            if direct_children
-            else ([account] if account is not None else [])
+        affected_accounts = _affected_accounts(
+            account or {}, account_id, direct_children
         )
         key_records = [record for record in records if _is_key_update(record)]
         row.update(
@@ -439,6 +864,10 @@ class ProfileUpdateStagingService:
                 warnings.append(f"Account {account_id} has no Account Name.")
             if not row["certification_id"]:
                 warnings.append(f"Account {account_id} has no Certification ID.")
+        if direct_children and not affected_accounts:
+            warnings.append(
+                f"Account {account_id} has direct children, but none has a qualifying certification status; no Account was selected for review."
+            )
 
         for record in records:
             if not _clean_text(record.get("CreatedDate")):
@@ -643,9 +1072,7 @@ def _build_contact_resolutions(
     """Build the authoritative email-keyed Contact-resolution staging value."""
     account_ids = family_account_ids(account, family_accounts)
     source_ids = json.loads(row["source_submission_ids"])
-    entries: list[
-        tuple[str, ContactSource, dict[str, str], dict[str, str]]
-    ] = []
+    entries: list[tuple[str, ContactSource, dict[str, str], dict[str, str]]] = []
 
     submitter_first, submitter_last = _split_person_name(row["submitter_name"])
     if row["submitter_email"]:
@@ -1177,6 +1604,7 @@ def write_staged_profile_updates(
     rows: list[dict[str, str]],
     output_dir: Path,
     *,
+    companion_rows: dict[str, list[dict[str, str]]] | None = None,
     now: datetime | None = None,
 ) -> Path:
     """Atomically publish one timestamped ``profile_updates.csv`` snapshot."""
@@ -1191,6 +1619,7 @@ def write_staged_profile_updates(
             temporary_path / "profile_updates.csv",
             rows,
         )
+        _write_companion_csvs(temporary_path, companion_rows)
         os.replace(temporary_path, final_path)
     except Exception:
         shutil.rmtree(temporary_path, ignore_errors=True)
@@ -1203,6 +1632,27 @@ def _write_profile_updates_csv(path: Path, rows: list[dict[str, str]]) -> None:
         writer = csv.DictWriter(output, fieldnames=CSV_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _write_companion_csvs(
+    directory: Path, companion_rows: dict[str, list[dict[str, str]]] | None
+) -> None:
+    """Write the five supplementary CSVs with fixed, stable column order."""
+    rows_by_file = companion_rows or {}
+    for filename, columns in COMPANION_COLUMNS.items():
+        destination = directory / filename
+        temporary = directory / f".{filename}.{uuid4().hex}.tmp"
+        try:
+            with temporary.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=columns)
+                writer.writeheader()
+                writer.writerows(rows_by_file.get(filename, []))
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, destination)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
 def _available_snapshot_path(output_dir: Path, folder_name: str) -> Path:

@@ -11,6 +11,7 @@ audited interactive review command for approved Account and Contact changes.
 ## Quick Links
 
 - [Usage Guide](usage.md) — installation and running instructions
+- [Profile Update staging outputs](profile-update-staging-outputs.md) — schemas and examples for the staging CSV files
 - [Glossary](glossary.md) — definitions of project-specific terms
 - [Technology Inventory](technology-inventory.md) — technologies, tools, and architectural patterns used in this project
 - [Profile Update modernization discovery](profile-update-modernization-discovery.md) — current code findings and operator rules

@@ -291,6 +291,12 @@ recognizes them when comments explicitly describe a scope change.
 : One row in the staged Profile Updates CSV. It may represent one submission or
   several compatible submissions grouped by Account and submitter email.
 
+**Staging row ID**
+
+: A trace key formed from the ordered submission IDs represented by a staged
+  row. It identifies a merged group when multiple submissions share one staged
+  row and can change when that group's membership changes.
+
 ## T
 
 **Temporary notation**

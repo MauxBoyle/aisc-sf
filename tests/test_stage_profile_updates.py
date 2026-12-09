@@ -385,6 +385,112 @@ def test_staging_records_only_direct_active_children_as_affected_accounts():
     )
 
 
+@pytest.mark.parametrize(
+    ("children", "expected_affected_ids", "expected_account_csv_ids"),
+    [
+        ([], ["account-1"], ["account-1"]),
+        (
+            [
+                account(
+                    Id="child-certified",
+                    ParentId="account-1",
+                    Cert_Certification_Status__c="Certified",
+                )
+            ],
+            ["child-certified"],
+            ["account-1", "child-certified"],
+        ),
+        (
+            [
+                account(
+                    Id="child-certified",
+                    ParentId="account-1",
+                    Cert_Certification_Status__c="Certified",
+                ),
+                account(
+                    Id="child-dropped",
+                    ParentId="account-1",
+                    Cert_Certification_Status__c="Dropped",
+                ),
+            ],
+            ["child-certified"],
+            ["account-1", "child-certified"],
+        ),
+        (
+            [
+                account(
+                    Id="child-dropped",
+                    ParentId="account-1",
+                    Cert_Certification_Status__c="Dropped",
+                )
+            ],
+            [],
+            [],
+        ),
+    ],
+    ids=["no-children", "qualifying-child", "mixed-children", "no-qualifying-children"],
+)
+def test_companion_account_selection_matches_main_staging(
+    children, expected_affected_ids, expected_account_csv_ids
+):
+    record = submission(
+        Revised_Company_Name__c="Updated Steel",
+        Cert_First_Name__c="Avery",
+        Cert_Last_Name__c="Person",
+        Cert_Email__c="avery@example.com",
+    )
+    contacts = [
+        {
+            "Id": "parent-contact",
+            "AccountId": "account-1",
+            "FirstName": "Pat",
+            "LastName": "Parent",
+            "Email": "pat@example.com",
+        },
+        *[
+            {
+                "Id": f"{child['Id']}-contact",
+                "AccountId": child["Id"],
+                "FirstName": "Child",
+                "LastName": "Contact",
+                "Email": f"{child['Id']}@example.com",
+            }
+            for child in children
+        ],
+    ]
+    result, _ = stage(
+        [record],
+        accounts=[account()],
+        direct_children=children,
+        contacts=contacts,
+    )
+
+    row = result.rows[0]
+    companions = result.companion_rows
+    assert [
+        item["id"] for item in json.loads(row["affected_accounts"])
+    ] == expected_affected_ids
+    assert {item["account_id"] for item in companions["accounts.csv"]} == set(
+        expected_account_csv_ids
+    )
+    assert {item["account_id"] for item in companions["existing_contacts.csv"]} == set(
+        expected_affected_ids
+    )
+    assert {item["account_id"] for item in companions["role_assignments.csv"]} == set(
+        expected_affected_ids
+    )
+    assert companions["proposed_people.csv"]
+    assert companions["proposed_people.csv"][0]["staging_row_id"] == "submission-1"
+    if not expected_affected_ids:
+        assert row["has_warnings"] == "true"
+        assert "none has a qualifying certification status" in row["warnings"]
+        assert any(
+            warning["warning_type"] == "staging"
+            and "none has a qualifying certification status" in warning["message"]
+            for warning in companions["identity_warnings.csv"]
+        )
+
+
 def test_merges_all_nonblank_notes_in_submission_order():
     records = [
         submission(
@@ -961,6 +1067,270 @@ def test_writer_removes_temporary_output_after_failure(monkeypatch, tmp_path):
         write_staged_profile_updates([], tmp_path)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_companion_outputs_group_people_keep_roles_and_csv_schema(tmp_path):
+    record = submission(
+        Cert_First_Name__c="Alex",
+        Cert_Last_Name__c="Smith",
+        Cert_Email__c="alex.smith@example.com",
+        Principal_First_Name__c="Alex",
+        Principal_Last_Name__c="Smith",
+        Principal_Email__c="alexsmith@example.com",
+    )
+    result, client = stage([record], accounts=[account(ParentId="")])
+
+    person = next(
+        item
+        for item in result.companion_rows["proposed_people.csv"]
+        if json.loads(item["source_roles"])
+    )
+    assert json.loads(person["source_roles"]) == ["certification", "principal"]
+    assignments = result.companion_rows["role_assignments.csv"]
+    assert [
+        item["role"]
+        for item in assignments
+        if item["assignment_status"] == "proposed_change"
+    ] == [
+        "certification",
+        "principal",
+    ]
+    assert all(
+        item["proposed_person_id"] == person["person_id"]
+        for item in assignments
+        if item["role"] in {"certification", "principal"}
+    )
+    assert len([query for query in client.queries if query[0] == "Contact"]) == 1
+
+    folder = write_staged_profile_updates(
+        result.rows, tmp_path, companion_rows=result.companion_rows
+    )
+    with (folder / "profile_updates.csv").open(newline="", encoding="utf-8") as source:
+        assert csv.DictReader(source).fieldnames == CSV_COLUMNS
+    for filename, columns in (
+        ("accounts.csv", "field_api_name"),
+        ("existing_contacts.csv", "contact_id"),
+        ("proposed_people.csv", "person_id"),
+        ("role_assignments.csv", "proposed_person_id"),
+        ("identity_warnings.csv", "warning_type"),
+    ):
+        with (folder / filename).open(newline="", encoding="utf-8") as source:
+            assert columns in csv.DictReader(source).fieldnames
+
+
+def test_companion_csv_headers_match_every_generated_row(tmp_path):
+    result, _ = stage(
+        [submission()],
+        accounts=[account()],
+        contacts=[
+            {
+                "Id": "contact-existing",
+                "AccountId": "account-1",
+                "FirstName": "Alex",
+                "LastName": "Smith",
+                "Title": "CWI",
+                "Email": "alex@example.com",
+                "Phone": "312-555-0100",
+            }
+        ],
+    )
+
+    assert len(CSV_COLUMNS) == 93
+    folder = write_staged_profile_updates(
+        result.rows, tmp_path, companion_rows=result.companion_rows
+    )
+    for filename, rows in result.companion_rows.items():
+        with (folder / filename).open(newline="", encoding="utf-8") as source:
+            reader = csv.DictReader(source)
+            headers = reader.fieldnames
+            assert headers is not None
+            assert len(headers) == len(set(headers)), filename
+            assert all(set(row) == set(headers) for row in rows), filename
+            assert list(reader) == rows
+
+
+def test_companion_role_change_can_reuse_contact_without_personal_field_changes():
+    existing = {
+        "Id": "contact-new-role",
+        "AccountId": "account-1",
+        "FirstName": "Alex",
+        "LastName": "Smith",
+        "Email": "alex@example.com",
+        "Phone": "312.555.0100",
+    }
+    record = submission(
+        Cert_Email__c="alex@example.com",
+    )
+    result, _ = stage(
+        [record],
+        accounts=[account(Cert_Certification_Contact__c="")],
+        contacts=[existing],
+    )
+
+    person = next(
+        item
+        for item in result.companion_rows["proposed_people.csv"]
+        if "certification" in json.loads(item["source_roles"])
+    )
+    assignment = next(
+        row
+        for row in result.companion_rows["role_assignments.csv"]
+        if row["role"] == "certification"
+    )
+    assert person["selected_contact_id"] == "contact-new-role"
+    assert person["first_name_source"] == "existing"
+    assert assignment["proposed_contact_id"] == "contact-new-role"
+    assert assignment["assignment_status"] == "proposed_change"
+
+
+def test_companion_outputs_preserve_existing_roles_and_flag_new_contact():
+    record = submission(
+        Cert_First_Name__c="New",
+        Cert_Last_Name__c="Person",
+        Cert_Email__c="new.person@example.com",
+    )
+    result, _ = stage(
+        [record],
+        accounts=[account(Cert_Principal_Contact__c="keep-principal")],
+    )
+    assignments = result.companion_rows["role_assignments.csv"]
+    principal = next(row for row in assignments if row["role"] == "principal")
+    certification = next(row for row in assignments if row["role"] == "certification")
+    assert principal["current_contact_id"] == "keep-principal"
+    assert principal["assignment_status"] == "not_submitted"
+    assert certification["proposed_contact_id"] == ""
+    assert certification["proposed_person_id"]
+    assert certification["assignment_status"] == "proposed_change"
+
+
+def test_companion_outputs_flag_conflicting_person_fields_and_ambiguous_identity():
+    conflicting = submission(
+        Cert_First_Name__c="Alex",
+        Cert_Last_Name__c="Smith",
+        Cert_Email__c="alex@example.com",
+        Principal_First_Name__c="Alexander",
+        Principal_Last_Name__c="Smith",
+        Principal_Email__c="alex@example.com",
+    )
+    duplicate_contacts = [
+        {
+            "Id": contact_id,
+            "AccountId": "account-1",
+            "FirstName": first_name,
+            "LastName": "Smith",
+            "Email": "alex@example.com",
+        }
+        for contact_id, first_name in (("contact-a", "Alex"), ("contact-b", "Alex"))
+    ]
+    result, _ = stage(
+        [conflicting], accounts=[account(ParentId="")], contacts=duplicate_contacts
+    )
+
+    person = next(
+        item
+        for item in result.companion_rows["proposed_people.csv"]
+        if "certification" in json.loads(item["source_roles"])
+    )
+    assert person["first_name_source"] == "conflicting_submissions"
+    assert person["proposed_first_name"] == ""
+    warnings = result.companion_rows["identity_warnings.csv"]
+    assert any(
+        row["warning_type"] == "conflicting_submitted_values" for row in warnings
+    )
+    assert any(
+        row["resolution_classification"] == "ambiguous"
+        and json.loads(row["candidate_contact_ids"]) == ["contact-a", "contact-b"]
+        for row in warnings
+    )
+    certification = next(
+        row
+        for row in result.companion_rows["role_assignments.csv"]
+        if row["role"] == "certification"
+    )
+    assert certification["assignment_status"] == "unresolved"
+
+
+def test_companion_assignment_is_unchanged_when_existing_role_contact_is_submitted():
+    record = submission(
+        Cert_First_Name__c="Alex",
+        Cert_Last_Name__c="Smith",
+        Cert_Email__c="alex@example.com",
+    )
+    contact = {
+        "Id": "contact-cert",
+        "AccountId": "account-1",
+        "FirstName": "Alex",
+        "LastName": "Smith",
+        "Email": "alex@example.com",
+    }
+    result, _ = stage([record], accounts=[account(ParentId="")], contacts=[contact])
+
+    assignment = next(
+        row
+        for row in result.companion_rows["role_assignments.csv"]
+        if row["role"] == "certification"
+    )
+    assert assignment["current_contact_id"] == "contact-cert"
+    assert assignment["proposed_contact_id"] == "contact-cert"
+    assert assignment["assignment_status"] == "unchanged"
+
+
+def test_companion_outputs_flag_parent_routing_and_address_fallbacks():
+    record = submission(
+        Revised_Facility_Street__c="9 New Street",
+        Revised_Facility_City__c="",
+        Revised_Facility_State__c="",
+        Cert_First_Name__c="New",
+        Cert_Last_Name__c="Contact",
+        Cert_Email__c="new.contact@example.com",
+    )
+    children = [
+        account(
+            Id="child-a",
+            ParentId="account-1",
+            BillingStreet="1 Child St",
+            Cert_Certification_Status__c="Certified",
+        ),
+        account(
+            Id="child-b",
+            ParentId="account-1",
+            BillingStreet="2 Child St",
+            Cert_Certification_Status__c="Certified",
+        ),
+    ]
+    result, _ = stage([record], accounts=[account()], direct_children=children)
+
+    addresses = result.companion_rows["accounts.csv"]
+    city_rows = [row for row in addresses if row["field_api_name"] == "BillingCity"]
+    assert city_rows
+    parent_city = next(row for row in city_rows if row["account_id"] == "account-1")
+    assert parent_city["value_source"] == "existing_fallback"
+    assert parent_city["proposed_value"] == "Chicago"
+    role_rows = result.companion_rows["role_assignments.csv"]
+    assert {row["account_id"] for row in role_rows} == {"child-a", "child-b"}
+    assert all(
+        row["assignment_status"] == "requires_operator_review"
+        and row["operator_review_required"] == "true"
+        for row in role_rows
+        if row["role"] == "certification"
+    )
+
+
+def test_companion_identity_warnings_retain_unresolved_account_and_case_ids():
+    record = submission(
+        Account__c="missing-account",
+        Cert_First_Name__c="Avery",
+        Cert_Last_Name__c="Person",
+        Cert_Email__c="avery.person@example.com",
+    )
+    result, _ = stage([record], accounts=None, cases=[])
+
+    warnings = result.companion_rows["identity_warnings.csv"]
+    assert warnings
+    assert all(row["staging_row_id"] == "submission-1" for row in warnings)
+    assert all(row["account_id"] == "missing-account" for row in warnings)
+    assert all(row["case_id"] == "" for row in warnings)
+    assert any("could not be retrieved" in row["message"] for row in warnings)
 
 
 def test_staging_records_case_and_key_update_metadata():
