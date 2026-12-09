@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -67,11 +68,18 @@ def scan_yoshki_accounts(
     contacts_by_id: dict[str, str] = {}
     for offset in range(0, len(contact_ids), 200):
         batch = contact_ids[offset : offset + 200]
-        report(f"Loading Contact emails ({min(offset + len(batch), len(contact_ids))}/{len(contact_ids)})...")
+        report(
+            f"Loading Contact emails ({min(offset + len(batch), len(contact_ids))}/{len(contact_ids)})..."
+        )
         quoted_ids = ", ".join(f"'{contact_id}'" for contact_id in batch)
-        contacts = client.query_records("Contact", ["Id", "Email"], where=f"Id IN ({quoted_ids})")
+        contacts = client.query_records(
+            "Contact", ["Id", "Email"], where=f"Id IN ({quoted_ids})"
+        )
         contacts_by_id.update(
-            {str(contact["Id"]): str(contact.get("Email") or "") for contact in contacts}
+            {
+                str(contact["Id"]): str(contact.get("Email") or "")
+                for contact in contacts
+            }
         )
 
     matches: list[dict[str, str]] = []
@@ -82,11 +90,13 @@ def scan_yoshki_accounts(
         report(f"Scanning Account {index}/{len(accounts)}: {name}")
         if not website:
             failures.append(f"{name}: website is blank")
-            report(f"  Skipped: website is blank")
+            report("  Skipped: website is blank")
             continue
         url = website if urlparse(website).scheme else f"https://{website}"
         parsed_url = urlparse(url)
-        if not parsed_url.hostname or any(char.isspace() for char in unquote(parsed_url.netloc)):
+        if not parsed_url.hostname or any(
+            char.isspace() for char in unquote(parsed_url.netloc)
+        ):
             failures.append(f"{name} ({website}): website is not a valid URL")
             report("  Skipped: website is not a valid URL")
             continue
@@ -104,14 +114,22 @@ def scan_yoshki_accounts(
         matches.append(
             {
                 "Account Name": name,
-                "Certification Status": str(account.get("Cert_Certification_Status__c") or ""),
+                "Certification Status": str(
+                    account.get("Cert_Certification_Status__c") or ""
+                ),
                 "Website": website,
-                "Certification Contact Email": contacts_by_id.get(str(account.get("Cert_Certification_Contact__c") or ""), ""),
-                "Principal Contact Email": contacts_by_id.get(str(account.get("Cert_Principal_Contact__c") or ""), ""),
+                "Certification Contact Email": contacts_by_id.get(
+                    str(account.get("Cert_Certification_Contact__c") or ""), ""
+                ),
+                "Principal Contact Email": contacts_by_id.get(
+                    str(account.get("Cert_Principal_Contact__c") or ""), ""
+                ),
             }
         )
         report("  Match found")
-    report(f"Website scan complete: {len(matches)} matches, {len(failures)} site issues.")
+    report(
+        f"Website scan complete: {len(matches)} matches, {len(failures)} site issues."
+    )
     return YoshkiScanResult(tuple(matches), tuple(failures))
 
 

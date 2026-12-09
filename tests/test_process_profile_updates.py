@@ -828,6 +828,14 @@ def test_session_publication_writes_csv_and_queue_under_one_generated_id(tmp_pat
     assert result.path == tmp_path / result.session_id
     assert result.csv_path.is_file()
     assert result.queue_path.is_file()
+    for filename in (
+        "accounts.csv",
+        "existing_contacts.csv",
+        "proposed_people.csv",
+        "role_assignments.csv",
+        "identity_warnings.csv",
+    ):
+        assert (result.path / filename).is_file()
     loaded, rows, manifest = load_staging_session(tmp_path, result.session_id)
     assert loaded == result
     assert rows == [staged_row()]
@@ -1125,7 +1133,26 @@ def test_resumed_contact_ambiguity_does_not_bypass_another_blocker(tmp_path):
 
 def test_review_skips_case_setup_completed_by_prepare(tmp_path):
     row = staged_row()
-    session = publish_staging_session([row], tmp_path, now=NOW)
+    initial_companions = {
+        "accounts.csv": [
+            {
+                "staging_row_id": "submission-1",
+                "case_id": "case-1",
+                "case_number": "00010001",
+                "account_id": "account-1",
+                "certification_id": "C-100",
+                "field_api_name": "Name",
+                "current_value": "before",
+                "submitted_value": "",
+                "proposed_value": "before",
+                "value_source": "not_submitted",
+                "source_submission_ids": '["submission-1"]',
+            }
+        ]
+    }
+    session = publish_staging_session(
+        [row], tmp_path, now=NOW, companion_rows=initial_companions
+    )
     calls = []
 
     class SessionCaseService:
@@ -1138,7 +1165,18 @@ def test_review_skips_case_setup_completed_by_prepare(tmp_path):
     class SessionStagingService:
         def stage(self, submission_ids):
             assert set(submission_ids) == {"submission-1"}
-            return StagingResult([row], 0)
+            refreshed_row = staged_row(account_name="refreshed snapshot")
+            refreshed_companions = {
+                **initial_companions,
+                "accounts.csv": [
+                    {
+                        **initial_companions["accounts.csv"][0],
+                        "current_value": "refreshed snapshot",
+                        "proposed_value": "refreshed snapshot",
+                    }
+                ],
+            }
+            return StagingResult([refreshed_row], 0, refreshed_companions)
 
     processor = InteractiveProfileUpdateProcessor(
         FakeClient(),
@@ -1155,6 +1193,11 @@ def test_review_skips_case_setup_completed_by_prepare(tmp_path):
 
     assert calls == [{"submission-1"}]
     assert result.stopped_early is True
+    refreshed_rows = read_staged_profile_updates(session.csv_path)
+    with (session.path / "accounts.csv").open(newline="", encoding="utf-8") as source:
+        refreshed_accounts = list(csv.DictReader(source))
+    assert refreshed_rows[0]["account_name"] == "refreshed snapshot"
+    assert refreshed_accounts[0]["current_value"] == refreshed_rows[0]["account_name"]
 
 
 def test_review_prepares_case_for_submission_after_account_repair(

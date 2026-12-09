@@ -80,6 +80,10 @@ normal automatic provisioning behavior.
 
 ## Commands
 
+The read-only staging snapshot writes one main CSV and five companion review
+files. See the [Profile Update staging outputs guide](docs/profile-update-staging-outputs.md)
+for exact schemas, examples, and spreadsheet join formulas.
+
 Find Accounts using a discontinued Yoshki smart logo snippet:
 
 ```bash

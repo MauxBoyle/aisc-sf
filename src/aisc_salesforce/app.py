@@ -225,7 +225,9 @@ def main(
         "--plan", type=Path, help="Reviewed JSON plan file to verify before applying."
     )
     reconcile_user_parser.add_argument(
-        "--apply", action="store_true", help="Apply a still-current reviewed update plan."
+        "--apply",
+        action="store_true",
+        help="Apply a still-current reviewed update plan.",
     )
     subparsers.add_parser(
         "participant-drop",
@@ -379,10 +381,16 @@ def main(
             return 1
     if args.command == "reconcile-user":
         if args.plan is not None and not args.apply:
-            print("User reconciliation apply requires --apply; no Salesforce records were changed.", file=sys.stderr)
+            print(
+                "User reconciliation apply requires --apply; no Salesforce records were changed.",
+                file=sys.stderr,
+            )
             return 1
         if args.apply and args.plan is None:
-            print("User reconciliation apply requires --plan PATH; no Salesforce records were changed.", file=sys.stderr)
+            print(
+                "User reconciliation apply requires --plan PATH; no Salesforce records were changed.",
+                file=sys.stderr,
+            )
             return 1
         try:
             if args.apply:
@@ -392,7 +400,12 @@ def main(
             return _run_reconcile_user(
                 args.contact_id, as_json=args.json, output_fn=output_fn
             )
-        except (SalesforceError, UserSyncConfigError, ReconciliationPlanError, OSError) as error:
+        except (
+            SalesforceError,
+            UserSyncConfigError,
+            ReconciliationPlanError,
+            OSError,
+        ) as error:
             print(f"User reconciliation failed: {error}", file=sys.stderr)
             return 1
     if args.command == "participant-drop":
@@ -523,14 +536,10 @@ def _run_participant_drop(
     output_fn: Callable[[str], None] = print,
 ) -> int:
     """Choose an action, then authenticate only when starting a withdrawal."""
-    interaction = CLIParticipantDropInteraction(
-        input_fn=input_fn, output_fn=output_fn
-    )
+    interaction = CLIParticipantDropInteraction(input_fn=input_fn, output_fn=output_fn)
     action = interaction.choose_action()
     if action is None:
-        interaction.show(
-            "Participant drop cancelled; no Salesforce changes were made."
-        )
+        interaction.show("Participant drop cancelled; no Salesforce changes were made.")
         return 0
     if action is ParticipantDropAction.COMPLETE:
         interaction.show("Complete an existing withdrawal is not implemented yet.")
@@ -575,7 +584,9 @@ def _run_monthly_snapshot_reminder(
             run_date=run_date, recipients=recipients, test=test
         )
     except Exception as error:
-        raise MonthlySnapshotReminderError("Email delivery was not completed.") from error
+        raise MonthlySnapshotReminderError(
+            "Email delivery was not completed."
+        ) from error
     if test:
         output_fn("Monthly snapshot reminder test email sent to the configured sender.")
     else:
@@ -701,7 +712,13 @@ def _run_stage_profile_updates(output_dir: Path) -> int:
     credentials = get_credentials(environment)
     auth = request_access_token(credentials, oauth_url=get_oauth_url(environment))
     result = ProfileUpdateStagingService(SalesforceClient(auth)).stage()
-    snapshot_path = write_staged_profile_updates(result.rows, output_dir)
+    companion_rows = getattr(result, "companion_rows", None)
+    if companion_rows is None:
+        snapshot_path = write_staged_profile_updates(result.rows, output_dir)
+    else:
+        snapshot_path = write_staged_profile_updates(
+            result.rows, output_dir, companion_rows=companion_rows
+        )
     print(f"Staged profile updates complete: {snapshot_path / 'profile_updates.csv'}")
     print(f"staged rows: {len(result.rows)}")
     print(f"warnings: {result.warning_count}")
@@ -779,6 +796,7 @@ def _run_stage_profile_update_session(
         staged.rows,
         output_dir,
         warning_count=staged.warning_count,
+        companion_rows=getattr(staged, "companion_rows", None),
     )
     output_fn(f"Staging session published: {session.session_id}")
     output_fn(f"Staging CSV: {session.csv_path}")

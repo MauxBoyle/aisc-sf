@@ -113,6 +113,7 @@ from .stage_profile_updates import (
     CSV_COLUMNS,
     ProfileUpdateStagingService,
     StagingResult,
+    _write_companion_csvs,
     write_staged_profile_updates,
 )
 
@@ -533,6 +534,7 @@ class ProfileUpdateProcessingWorkflow:
             staged.rows,
             output_dir,
             warning_count=staged.warning_count,
+            companion_rows=staged.companion_rows,
             now=getattr(self.processor, "now", None),
         )
         self.output_fn(f"Staging session published: {session.session_id}")
@@ -751,7 +753,9 @@ class ProfileUpdateProcessingWorkflow:
             raise ProcessingError(
                 "Salesforce refresh did not return the exact captured submission IDs."
             )
-        _replace_staged_profile_updates(session.csv_path, refreshed.rows)
+        _replace_staged_profile_updates(
+            session.csv_path, refreshed.rows, refreshed.companion_rows
+        )
         rows = read_staged_profile_updates(session.csv_path)
         self.processor.refresh_review_queue(rows)
         return self.processor.review(rows, session.path)
@@ -831,7 +835,9 @@ class ProfileUpdateProcessingWorkflow:
 
         self.output_fn(_section_heading("Refreshing staged Profile Updates"))
         refreshed: StagingResult = self.staging_service.stage()
-        _replace_staged_profile_updates(csv_path, refreshed.rows)
+        _replace_staged_profile_updates(
+            csv_path, refreshed.rows, refreshed.companion_rows
+        )
         rows = read_staged_profile_updates(csv_path)
         self.processor.refresh_review_queue(rows)
         self.output_fn(f"Staging refresh complete: {len(rows)} row(s).")
@@ -873,6 +879,7 @@ def publish_staging_session(
     output_dir: Path,
     *,
     warning_count: int = 0,
+    companion_rows: dict[str, list[dict[str, str]]] | None = None,
     now: datetime | None = None,
 ) -> StagingSession:
     """Publish a complete session with an atomically claimed ID.
@@ -902,6 +909,7 @@ def publish_staging_session(
                 writer.writerows(rows)
                 output.flush()
                 os.fsync(output.fileno())
+            _write_companion_csvs(temporary_path, companion_rows)
             write_review_queue(
                 build_review_queue(rows, now=timestamp),
                 temporary_path / "review_queue.json",
@@ -1107,7 +1115,11 @@ def read_staged_profile_updates(path: Path) -> list[dict[str, str]]:
     return rows
 
 
-def _replace_staged_profile_updates(path: Path, rows: list[dict[str, str]]) -> None:
+def _replace_staged_profile_updates(
+    path: Path,
+    rows: list[dict[str, str]],
+    companion_rows: dict[str, list[dict[str, str]]] | None = None,
+) -> None:
     """Atomically refresh the CSV inside an already-published run folder."""
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
@@ -1118,6 +1130,7 @@ def _replace_staged_profile_updates(path: Path, rows: list[dict[str, str]]) -> N
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
+        _write_companion_csvs(path.parent, companion_rows)
     finally:
         if temporary.exists():
             temporary.unlink()
