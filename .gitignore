@@ -209,7 +209,7 @@ htmlcov/
 .env
 .env.test
 data/imis
-data/staged_profile_updates
+data/staged-profile-updates
 
 # Windows download metadata accidentally copied as ordinary files on POSIX.
 *:Zone.Identifier
