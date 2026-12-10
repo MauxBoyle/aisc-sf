@@ -107,6 +107,7 @@ from .review_ui import (
     WarningNotice,
     styled,
 )
+from .reviewer_identity import ReviewerIdentity
 from .salesforce import SalesforceClient, SalesforceError
 from .salesforce_enums import CaseStatus, ProfileChangeStatus
 from .stage_profile_updates import (
@@ -1223,9 +1224,15 @@ def build_case_batches(
 
 
 class _AuditWriter:
-    def __init__(self, path: Path, now: Callable[[], datetime]):
+    def __init__(
+        self,
+        path: Path,
+        now: Callable[[], datetime],
+        reviewer: ReviewerIdentity,
+    ):
         self.path = path
         self.now = now
+        self.reviewer = reviewer
         self.output: TextIO | None = None
 
     def __enter__(self) -> _AuditWriter:
@@ -1281,6 +1288,7 @@ class _AuditWriter:
             "error": result.error,
             "error_code": result.error_code,
             "salesforce_message": result.salesforce_message,
+            **self.reviewer.as_audit_fields(),
             "timestamp": self.now().astimezone(UTC).isoformat(),
         }
         self.output.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
@@ -1323,6 +1331,7 @@ class InteractiveProfileUpdateProcessor:
         participant_user_provisioning: ParticipantUserProvisioningService | None = None,
         provisioning_environment: dict[str, str] | None = None,
         pause_after_question: bool = False,
+        reviewer_identity: ReviewerIdentity | None = None,
     ):
         self.client = client
         if ui is None:
@@ -1354,6 +1363,7 @@ class InteractiveProfileUpdateProcessor:
         self.participant_user_provisioning = participant_user_provisioning
         self.provisioning_environment = provisioning_environment
         self.pause_after_question = pause_after_question
+        self.reviewer_identity = reviewer_identity or ReviewerIdentity.unknown()
 
     def prepare_review_queue(
         self, rows: list[dict[str, str]], artifact_dir: Path
@@ -1721,7 +1731,9 @@ class InteractiveProfileUpdateProcessor:
         pending = 0
         stopped_early = False
         try:
-            with _AuditWriter(audit_path, lambda: datetime.now(UTC)) as audit:
+            with _AuditWriter(
+                audit_path, lambda: datetime.now(UTC), self.reviewer_identity
+            ) as audit:
                 self._audit = audit
                 for batch in batches:
                     self._active_case_id = batch.case_id

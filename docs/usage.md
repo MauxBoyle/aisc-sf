@@ -1060,6 +1060,68 @@ Ask a Salesforce administrator for read-only field history or a Flow/debug
 trace before assigning Python responsibility for any Audit field. Confirm
 whether historical Audits are intended to follow Account contact changes.
 
+## Hosting, identity, secrets, and durable artifacts (issue #126)
+
+**Selected target:** Google Cloud Run for the staff service, Identity-Aware
+Proxy (IAP) with individual Google Workspace accounts for staff access, Secret
+Manager for Salesforce credentials, Cloud Storage for session files, and Cloud
+SQL for PostgreSQL for transactional decisions and case claims. Cloud Run can
+require IAP directly, which protects all service URL paths; Cloud Run service
+accounts can read only the required secrets and storage objects. Use a private
+bucket with uniform bucket-level IAM access. See [Cloud Run IAP setup](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run),
+[Cloud Run secrets](https://docs.cloud.google.com/run/docs/configuring/services/secrets),
+and [Cloud Storage access control](https://docs.cloud.google.com/storage/docs/access-control).
+Cloud SQL provides managed backups and can be configured for regional high
+availability; choose backup retention and recovery objectives before launch
+([backup overview](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/backups),
+[high availability](https://docs.cloud.google.com/sql/docs/postgres/high-availability)).
+
+The current review code stores resumable decisions and case claims in SQLite
+and writes queue, audit, and response artifacts as local files. Those formats
+are convenient locally but cannot be treated as durable Cloud Run storage. The
+deployment design is Cloud Storage for queue, audit, and response files and
+Cloud SQL for transactional decisions and case claims. Do not mount Cloud
+Storage as a SQLite database. Keep local paths as the CLI default until the
+storage adapters and PostgreSQL migration are implemented and tested. No
+browser pages or deployment are included in this issue. See [Cloud Run to Cloud
+SQL](https://docs.cloud.google.com/sql/docs/postgres/connect-instance-cloud-run)
+for the supported service connection pattern.
+
+**Access responsibilities:** Garrett gets routine review access for Cases and
+related Profile Updates. The operator retains staging, administrative
+configuration, storage and identity administration, recovery, and Garrett's
+handoff work. Grant both people individual work accounts, and keep operator
+cloud administration separate from day-to-day review. Configure IAP access for
+Garrett and the operator individually or through approved staff groups; give
+the Cloud Run service identity secret access only to the Salesforce secret it
+needs. IAP is the selected staff login for a future browser service; it does not
+by itself authenticate the current CLI.
+
+**Salesforce attribution:** the CLI currently uses OAuth client credentials,
+so Salesforce displays the configured Salesforce integration user as the native
+author. This is not proof of the human reviewer. Review audit events now record
+`reviewer_id`, `reviewer_provider`, and `reviewer_verified`; unverified CLI runs
+write `unknown`, and those fields contain no access token, client secret, or
+password. `ReviewerIdentity.verified(...)` is an internal handoff for a trusted
+authentication adapter; no adapter is configured, so operators must not call
+it with self-reported values. The current CLI remains unverified.
+
+Before live use, the Salesforce administrator and operator must test in a
+sandbox whether individual Salesforce sign-in can authorize required writes
+and display Garrett as Salesforce's native author. If it cannot, approve a
+dedicated integration user and record the authenticated human separately in
+the audit and appropriate Salesforce Note/Chatter content. Also test Garrett's
+routine scope and operator handoff/admin scope, artifact access boundaries,
+persistence across a Cloud Run restart, and recovery from the selected backup.
+Do not place Salesforce credentials in session files, review queues, audit
+files, response files, or database artifact content.
+
+**Open before live use:** implement the Cloud SQL and Cloud Storage adapters;
+select a trusted CLI identity source; verify Salesforce native author and write
+authorization in the sandbox; grant IAP and storage access to Garrett and the
+operator; and document recovery/retention owners and procedures. The selected
+services are a target design, not a deployed or sandbox-verified configuration.
+
 Run staging, Case preparation, and interactive review as one convenience
 command:
 
