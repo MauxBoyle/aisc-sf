@@ -28,6 +28,10 @@ from .fill_sa_nyc_audit_contacts import (
     AuditContactMetadataError,
     SANYCAuditContactFillService,
 )
+from .google_sheets_publisher import (
+    GoogleSheetsPublisher,
+    PublisherConfig,
+)
 from .imis_contacts import ContactConsolidationError, consolidate_contactbasic
 from .monthly_snapshot_reminder import (
     DEFAULT_RECIPIENTS_PATH,
@@ -138,6 +142,18 @@ def main(
         type=Path,
         default=Path("staged_profile_updates"),
         help="Directory to contain staged profile update folders.",
+    )
+    publish_parser = subparsers.add_parser(
+        "publish-profile-staging",
+        help="Publish the six Profile Update staging CSVs to Google Sheets.",
+    )
+    publish_parser.add_argument(
+        "--spreadsheet-id",
+        help="Google spreadsheet ID (overrides GOOGLE_SHEETS_SPREADSHEET_ID).",
+    )
+    publish_parser.add_argument(
+        "--staging-dir",
+        help="Directory containing the six CSVs (overrides PROFILE_STAGING_DIR).",
     )
     process_parser = subparsers.add_parser(
         "process-profile-updates",
@@ -289,6 +305,12 @@ def main(
         except (SalesforceError, OSError) as error:
             print(f"Stage profile updates failed: {error}", file=sys.stderr)
             return 1
+    if args.command == "publish-profile-staging":
+        return _run_google_sheet_publish(
+            spreadsheet_id=args.spreadsheet_id,
+            staging_directory=args.staging_dir,
+            output_fn=output_fn,
+        )
     if args.command == "process-profile-updates":
         color_mode = ColorMode.NEVER if args.no_color else ColorMode.AUTO
         color_kwargs = (
@@ -720,8 +742,64 @@ def _run_stage_profile_updates(output_dir: Path) -> int:
             result.rows, output_dir, companion_rows=companion_rows
         )
     print(f"Staged profile updates complete: {snapshot_path / 'profile_updates.csv'}")
+    print(f"staging directory: {snapshot_path}")
     print(f"staged rows: {len(result.rows)}")
     print(f"warnings: {result.warning_count}")
+    return 0
+
+
+def _run_google_sheet_publish(
+    *,
+    spreadsheet_id: str | None,
+    staging_directory: str | None,
+    output_fn: Callable[[str], None] = print,
+) -> int:
+    """Publish the validated staging snapshot to the configured spreadsheet.
+
+    Args:
+        spreadsheet_id: Optional command-line override for spreadsheet ID.
+        staging_directory: Optional command-line override for the CSV directory.
+        output_fn: Function used to report progress and errors.
+
+    Returns:
+        Zero on success or one when configuration or publication fails.
+    """
+    _load_dotenv(Path(".env"))
+    resolved_spreadsheet_id = (
+        spreadsheet_id or os.environ.get("GOOGLE_SHEETS_SPREADSHEET_ID", "").strip()
+    )
+    staging_path = (
+        staging_directory
+        if staging_directory is not None
+        else os.environ.get("PROFILE_STAGING_DIR", "")
+    ).strip()
+    if not resolved_spreadsheet_id:
+        output_fn(
+            "Profile staging publication failed: set GOOGLE_SHEETS_SPREADSHEET_ID "
+            "or pass --spreadsheet-id."
+        )
+        return 1
+    if not staging_path:
+        output_fn(
+            "Profile staging publication failed: set PROFILE_STAGING_DIR or pass "
+            "--staging-dir to the folder containing the six CSVs."
+        )
+        return 1
+    result = GoogleSheetsPublisher(
+        PublisherConfig(resolved_spreadsheet_id, Path(staging_path))
+    ).publish()
+    if not result.success:
+        output_fn("Profile staging publication failed: " + "; ".join(result.errors))
+        return 1
+    output_fn(f"Profile staging published to spreadsheet {resolved_spreadsheet_id}.")
+    for filename, row_count in result.row_counts.items():
+        output_fn(f"{filename}: {row_count} rows")
+    timestamp = (
+        result.published_at.isoformat()
+        if result.published_at is not None
+        else "the publisher did not return a timestamp"
+    )
+    output_fn(f"Successful publication recorded at {timestamp}.")
     return 0
 
 
@@ -985,7 +1063,7 @@ def get_profile_update_configuration(
         raise SalesforceError(
             "Missing Profile Update configuration: " + ", ".join(missing)
         )
-    return tuple(environment[name].strip() for name in names)
+    return environment[names[0]].strip(), environment[names[1]].strip()
 
 
 def _load_dotenv(path: Path) -> None:

@@ -126,3 +126,78 @@ one matching main row; they do not list multiple companion matches. Use
 These files are read-only staging artifacts. They are suitable for spreadsheet
 review and structured consumption by future Python workflows; they do not
 perform writeback or change the interactive review flow.
+
+## Publish to Google Sheets
+
+The `publish-profile-staging` command copies a complete snapshot to six
+dedicated worksheets: `profile_updates.csv` to `StagedData`, `accounts.csv` to
+`Accounts`, `existing_contacts.csv` to `ExistingContacts`,
+`proposed_people.csv` to `ProposedPeople`, `role_assignments.csv` to
+`RoleAssignments`, and `identity_warnings.csv` to `IdentityWarnings`. The
+publisher checks that all six files can be read and that each CSV row matches
+its header before it contacts Google. It includes each CSV header in the sheet
+and reports data-row counts (excluding the header).
+
+Configure the spreadsheet and exact staging snapshot directory in `.env`:
+
+```dotenv
+GOOGLE_SHEETS_SPREADSHEET_ID=your-spreadsheet-id
+PROFILE_STAGING_DIR=staged_profile_updates/2026-12-09T12-00-00Z
+```
+
+The directory must be the timestamped snapshot folder containing the six CSVs,
+not the parent `staged_profile_updates` directory. The matching CLI options
+`--spreadsheet-id` and `--staging-dir` take precedence over the environment
+values. The spreadsheet must already contain the six
+mapped worksheets and a `Metadata` worksheet. Existing source cells are
+replaced and trailing rows from an earlier, larger dataset are cleared. Other
+worksheets and cells outside each CSV's columns are not included in the update.
+Cells are sent as literal text, so leading zeros and strings beginning with
+`=` remain text. One Google Sheets batch request applies all six datasets and
+the metadata together; a rejected batch does not record a successful run.
+
+The `Metadata` worksheet records `source_snapshot_utc` (from the timestamped
+staging folder name), `last_successful_publication_utc`, the staging directory,
+and the data-row count for each CSV. The same rows are overwritten on a later
+successful publication. Keep that worksheet dedicated to publication metadata
+in columns A and B.
+
+Google OAuth files belong outside this repository, under
+`~/.config/aisc-google/`:
+
+- `credentials.json` is a Google OAuth client file with `client_id` and
+  `client_secret` under an `installed` or `web` object (or at the top level).
+- `token.json` contains a `refresh_token`. The publisher refreshes an expired
+  access token without opening a browser and saves the refreshed token back to
+  this file. Obtain the initial refresh token once through the approved Google
+  OAuth consent process before unattended runs.
+
+Run the publisher for a particular timestamped staging folder with:
+
+```bash
+uv run aisc_salesforce publish-profile-staging \
+  --spreadsheet-id YOUR_SPREADSHEET_ID \
+  --staging-dir staged_profile_updates/2026-12-09T12-00-00Z
+```
+
+To run the existing Case preparation, staging, and publication commands in an
+unattended shell sequence, capture the exact directory printed by the successful
+staging command. `set -euo pipefail` stops the sequence if any command fails;
+therefore the publisher cannot fall back to an older folder after a staging
+failure:
+
+```bash
+set -euo pipefail
+uv run aisc_salesforce profile-updates
+stage_output=$(uv run aisc_salesforce stage-profile-updates)
+staging_dir=$(printf '%s\n' "$stage_output" | sed -n 's/^staging directory: //p')
+test -n "$staging_dir"
+uv run aisc_salesforce publish-profile-staging --staging-dir "$staging_dir"
+```
+
+The staging command reports this directory only after the complete snapshot is
+written. The publisher also records that snapshot's timestamp alongside the
+successful publication timestamp. The command prints a success line and one
+count per dataset, or an actionable error and a non-zero exit status. This
+sequence is a recommendation for the future overnight setup; it does not edit
+the existing overnight script or scheduler.
