@@ -460,11 +460,19 @@ Profile updates complete:
 created: 2
 reused: 1
 skipped: 4
+deferred_manual: 0
 failed: 0
 ```
 
-Exit code `0` means the run completed without failures. Exit code `1` means
-configuration, Salesforce communication, or one or more records failed.
+An unresolved submission with a missing Account is reported by Salesforce
+submission ID with an actionable manual follow-up message and counted under
+`deferred_manual`, rather than `failed`. Exit code `0` means processing
+completed with no fatal errors, even if manual follow-ups were reported. Exit
+code `1` means configuration, Salesforce authentication or retrieval, or an
+unclassified processing failure occurred. The unattended staging and
+publication sequence in the [staging outputs guide](profile-update-staging-outputs.md#publish-to-google-sheets)
+continues only after a successful `profile-updates` exit and stops if staging
+or publication fails.
 
 ## Consolidate iMIS contacts command
 

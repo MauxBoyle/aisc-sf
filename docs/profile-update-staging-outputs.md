@@ -182,9 +182,12 @@ uv run aisc_salesforce publish-profile-staging \
 
 To run the existing Case preparation, staging, and publication commands in an
 unattended shell sequence, capture the exact directory printed by the successful
-staging command. `set -euo pipefail` stops the sequence if any command fails;
-therefore the publisher cannot fall back to an older folder after a staging
-failure:
+staging command. `profile-updates` returns `0` when records completed or were
+deferred for manual follow-up, and returns `1` for setup, Salesforce retrieval,
+or unclassified processing failures. `set -euo pipefail` lets the sequence
+continue after recoverable exceptions and stops it on fatal command or
+publication failures. The publisher receives the directory printed by this
+run, so it cannot fall back to an older folder after a staging failure:
 
 ```bash
 set -euo pipefail
@@ -198,6 +201,4 @@ uv run aisc_salesforce publish-profile-staging --staging-dir "$staging_dir"
 The staging command reports this directory only after the complete snapshot is
 written. The publisher also records that snapshot's timestamp alongside the
 successful publication timestamp. The command prints a success line and one
-count per dataset, or an actionable error and a non-zero exit status. This
-sequence is a recommendation for the future overnight setup; it does not edit
-the existing overnight script or scheduler.
+count per dataset, or an actionable error and a non-zero exit status.

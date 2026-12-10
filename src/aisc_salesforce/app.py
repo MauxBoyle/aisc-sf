@@ -721,6 +721,7 @@ def _run_profile_updates() -> int:
     print(f"created: {counts.created}")
     print(f"reused: {counts.reused}")
     print(f"skipped: {counts.skipped}")
+    print(f"deferred_manual: {counts.deferred_manual}")
     print(f"failed: {counts.failed}")
     for error in getattr(service, "errors", []):
         print(error, file=sys.stderr)

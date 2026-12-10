@@ -322,9 +322,14 @@ All commands are also available as a Python module:
 uv run python -m aisc_salesforce profile-updates
 ```
 
-`profile-updates` prints `created`, `reused`, `skipped`, and `failed` counts. A
-successful run returns exit code `0`; missing configuration or a Salesforce
-failure returns `1`.
+`profile-updates` prints `created`, `reused`, `skipped`, `deferred_manual`, and
+`failed` counts. A submission with a missing Account is reported by submission
+ID with a manual follow-up message and counted as `deferred_manual`; it does
+not make the command fail. Exit code `0` means processing completed with no
+fatal errors, including when recoverable manual follow-ups were reported. Exit
+code `1` means setup, Salesforce retrieval, or an unclassified processing
+failure occurred. For unattended staging and publication, use the safe shell
+sequence in the [staging outputs guide](docs/profile-update-staging-outputs.md#publish-to-google-sheets).
 
 `audit-picklist-enums` reads Describe metadata and ordinary records modified
 during the rolling two-calendar-year window. Salesforce `*History` objects use

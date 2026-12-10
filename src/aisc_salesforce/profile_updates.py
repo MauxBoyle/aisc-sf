@@ -204,7 +204,6 @@ class ProfileUpdateService:
                 record
                 for record in submissions
                 if _clean_text(record.get("Id")) in allowed
-                and _clean_text(record.get("Account__c"))
             ]
 
         self._newest_submission_by_account = {}
@@ -212,8 +211,12 @@ class ProfileUpdateService:
         self.deferred_followups.clear()
         for record in submissions:
             account_id = _clean_text(record.get("Account__c"))
+            if not account_id:
+                continue
             current = self._newest_submission_by_account.get(account_id)
-            if current is None or _submission_sort_key(record) > _submission_sort_key(current):
+            if current is None or _submission_sort_key(record) > _submission_sort_key(
+                current
+            ):
                 self._newest_submission_by_account[account_id] = record
 
         counts = AutomationCounts()
@@ -232,7 +235,7 @@ class ProfileUpdateService:
     ) -> None:
         try:
             outcome = operation(record)
-        except (SalesforceError, ValueError, KeyError, TypeError) as error:
+        except Exception as error:
             counts.failed += 1
             record_id = record.get("Id", "unknown")
             self.errors.append(f"{record_id}: {error}")
@@ -339,7 +342,17 @@ class ProfileUpdateService:
         )
 
     def _process_submission(self, submission: dict[str, Any]) -> str:
-        account_id = _required_text(submission, "Account__c", "Submission Account")
+        account_id = _clean_text(submission.get("Account__c"))
+        if not account_id:
+            submission_id = _clean_text(submission.get("Id")) or "unknown"
+            message = (
+                f"{submission_id}: Submission Account is missing; "
+                "manual follow-up is required."
+            )
+            self.errors.append(message)
+            if message not in self.deferred_followups:
+                self.deferred_followups.append(message)
+            return "deferred_manual"
         account_name = _relationship_name(submission, "Account__r")
         update_name = _required_text(submission, "Name", "Profile Update Name")
         created_date = _salesforce_date(submission.get("CreatedDate"))
@@ -361,7 +374,9 @@ class ProfileUpdateService:
             ):
                 newest_contact = self._submission_contact(newest_submission, account_id)
                 if newest_contact is None:
-                    submission_id = _clean_text(newest_submission.get("Id")) or "unknown"
+                    submission_id = (
+                        _clean_text(newest_submission.get("Id")) or "unknown"
+                    )
                     self._defer_submitter_followup(submission_id)
                 else:
                     target_case = self._newest(
@@ -371,9 +386,13 @@ class ProfileUpdateService:
                         is not None
                         and subject_has_profile_update(case.get("Subject"), update_name)
                     )
-                    if target_case is not None and target_case.get("ContactId") != newest_contact:
+                    if (
+                        target_case is not None
+                        and target_case.get("ContactId") != newest_contact
+                    ):
                         self.client.update_record(
-                            "Case", _required_text(target_case, "Id", "Case ID"),
+                            "Case",
+                            _required_text(target_case, "Id", "Case ID"),
                             {"ContactId": newest_contact},
                         )
                         self._record_contact_assignment(
@@ -426,7 +445,9 @@ class ProfileUpdateService:
             self._post_if_missing(case_id, summary)
             return "reused"
 
-        newest_submission = self._newest_submission_by_account.get(account_id, submission)
+        newest_submission = self._newest_submission_by_account.get(
+            account_id, submission
+        )
         contact_id = self._submission_contact(newest_submission, account_id)
         if contact_id is None:
             submission_id = _clean_text(newest_submission.get("Id")) or "unknown"
@@ -453,7 +474,9 @@ class ProfileUpdateService:
             if contact_id is None:
                 update_payload.pop("ContactId")
             self.client.update_record("Case", case_id, update_payload)
-            if contact_id is not None and contact_id != _clean_text(expected.get("ContactId")):
+            if contact_id is not None and contact_id != _clean_text(
+                expected.get("ContactId")
+            ):
                 self._record_contact_assignment(
                     newest_submission, expected, account_id, contact_id
                 )

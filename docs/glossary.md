@@ -32,6 +32,13 @@ identify the exact data involved.
   direct child are both Active Accounts. The entire Case batch is deferred for
   manual follow-up before any Salesforce write.
 
+**Recoverable business exception**
+
+: A known record condition that needs manual follow-up but does not prevent an
+  overnight run from continuing. A Profile Update submission with no usable
+  Account is reported by its Salesforce submission ID and counted as
+  `deferred_manual`.
+
 **Application Case**
 
 : A Salesforce Case for a certification application. The
