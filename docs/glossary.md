@@ -216,6 +216,12 @@ recognizes them when comments explicitly describe a scope change.
 
 ## P
 
+**Atomic publication**
+
+: A Google Sheets update that applies all six staging datasets and their
+  publication metadata together, so a rejected update does not leave a mixture
+  of snapshots.
+
 **Parent Account**
 
 : The Account identified by a child Account's `ParentId`. When two or more
@@ -239,6 +245,12 @@ recognizes them when comments explicitly describe a scope change.
 
 : The Salesforce Case prepared to organize one or more related Profile Updates
   for review and follow-up.
+
+**Publication metadata**
+
+: The source snapshot timestamp, successful publication timestamp, staging
+  directory, and dataset row counts written to the dedicated Google Sheets
+  `Metadata` worksheet after a successful publication.
 
 ## R
 

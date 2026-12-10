@@ -84,6 +84,27 @@ The read-only staging snapshot writes one main CSV and five companion review
 files. See the [Profile Update staging outputs guide](docs/profile-update-staging-outputs.md)
 for exact schemas, examples, and spreadsheet join formulas.
 
+Publish a completed six-file staging snapshot to the configured Google
+spreadsheet:
+
+```bash
+uv run aisc_salesforce publish-profile-staging
+uv run aisc_salesforce publish-profile-staging \
+  --spreadsheet-id YOUR_SPREADSHEET_ID \
+  --staging-dir staged_profile_updates/2026-12-09T12-00-00Z
+```
+
+Set `GOOGLE_SHEETS_SPREADSHEET_ID` and `PROFILE_STAGING_DIR` in `.env`, or pass
+both values as command-line options. The staging directory must be the specific
+timestamped folder that contains the six CSVs. Command-line options override
+environment values. For a safer unattended sequence, capture the directory
+printed by `stage-profile-updates` and pass it to the publisher; see the
+[staging outputs guide](docs/profile-update-staging-outputs.md#publish-to-google-sheets).
+The publisher requires
+`credentials.json` and `token.json` in `~/.config/aisc-google/`. Keep these
+OAuth files outside the repository. See the [staging outputs guide](docs/profile-update-staging-outputs.md#publish-to-google-sheets)
+for setup, worksheet mappings, and unattended invocation details.
+
 Find Accounts using a discontinued Yoshki smart logo snippet:
 
 ```bash
