@@ -1325,6 +1325,8 @@ def test_companion_identity_warnings_retain_unresolved_account_and_case_ids():
     )
     result, _ = stage([record], accounts=None, cases=[])
 
+    assert json.loads(result.rows[0]["source_submission_ids"]) == ["submission-1"]
+
     warnings = result.companion_rows["identity_warnings.csv"]
     assert warnings
     assert all(row["staging_row_id"] == "submission-1" for row in warnings)

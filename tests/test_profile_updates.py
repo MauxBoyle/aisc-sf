@@ -132,6 +132,54 @@ def test_session_case_preparation_excludes_audits_later_submissions_and_missing_
     assert len(client.created) == 1
 
 
+def test_missing_submission_account_is_reported_for_manual_follow_up():
+    client = FakeClient(
+        submissions=[submission(Id="submission-missing", Account__c="")]
+    )
+    automation = service(client)
+
+    counts = automation.run()
+
+    assert counts.failed == 0
+    assert counts.deferred_manual == 1
+    assert automation.errors == [
+        "submission-missing: Submission Account is missing; manual follow-up is required."
+    ]
+
+
+def test_missing_account_submission_is_processed_when_selected_by_id():
+    client = FakeClient(
+        submissions=[submission(Id="submission-missing", Account__c="")]
+    )
+    automation = service(client)
+
+    counts = automation.run({"submission-missing"})
+
+    assert counts.failed == 0
+    assert counts.deferred_manual == 1
+    query = next(
+        query for query in client.queries if query[0] == "Company_Profile_Change__c"
+    )
+    assert "submission-missing" in query[2]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("unexpected"), AttributeError("bug")])
+def test_unclassified_submission_exceptions_count_as_failed(monkeypatch, error):
+    automation = service(FakeClient(submissions=[submission()]))
+
+    def fail(_record):
+        raise error
+
+    monkeypatch.setattr(automation, "_process_submission", fail)
+    counts = automation.run()
+
+    assert counts.failed == 1
+    assert any(
+        "submission-1" in message and str(error) in message
+        for message in automation.errors
+    )
+
+
 def test_audit_creates_expected_case_and_posts_exact_messages():
     client = FakeClient(audits=[audit()])
 
@@ -351,8 +399,16 @@ def test_newest_submission_selects_case_contact_by_created_date_then_id():
     client = FakeClient(
         submissions=[older, tied, newest],
         contacts=[
-            {"Id": "contact-newest", "AccountId": "account-1", "Email": "submitter@example.com"},
-            {"Id": "contact-tied", "AccountId": "account-1", "Email": "tied@example.com"},
+            {
+                "Id": "contact-newest",
+                "AccountId": "account-1",
+                "Email": "submitter@example.com",
+            },
+            {
+                "Id": "contact-tied",
+                "AccountId": "account-1",
+                "Email": "tied@example.com",
+            },
         ],
     )
     newest["Email__c"] = "submitter@example.com"

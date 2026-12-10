@@ -645,6 +645,7 @@ def test_profile_updates_cli_prints_counts_and_succeeds(monkeypatch, capsys):
     assert "created: 2" in output
     assert "reused: 3" in output
     assert "skipped: 4" in output
+    assert "deferred_manual: 0" in output
     assert "failed: 0" in output
 
 
@@ -683,6 +684,75 @@ def test_profile_updates_cli_is_nonzero_when_records_fail(monkeypatch, capsys):
 
     assert app.main(["profile-updates"]) == 1
     assert "audit-1: feed unavailable" in capsys.readouterr().err
+
+
+def test_profile_updates_cli_succeeds_with_recoverable_manual_follow_up(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(app, "_load_dotenv", lambda path: None)
+    monkeypatch.setattr(app, "get_credentials", lambda env: {"ok": "yes"})
+    monkeypatch.setattr(app, "get_oauth_url", lambda env: "https://example/token")
+    monkeypatch.setattr(
+        app, "request_access_token", lambda credentials, oauth_url: object()
+    )
+    monkeypatch.setattr(app, "SalesforceClient", lambda auth: object())
+    monkeypatch.setenv("CERTIFICATION_QUEUE_ID", "queue")
+    monkeypatch.setenv("PRIMARY_RESPONDER_ID", "responder")
+
+    class Service:
+        errors = [
+            "submission-1: Submission Account is missing; manual follow-up is required."
+        ]
+
+        def __init__(self, client, queue_id, responder_id):
+            pass
+
+        def run(self):
+            return AutomationCounts(deferred_manual=1)
+
+    monkeypatch.setattr(app, "ProfileUpdateService", Service)
+
+    assert app.main(["profile-updates"]) == 0
+    captured = capsys.readouterr()
+    assert "deferred_manual: 1" in captured.out
+    assert "failed: 0" in captured.out
+    assert "submission-1" in captured.err
+
+
+@pytest.mark.parametrize("failure_point", ["authentication", "retrieval"])
+def test_profile_updates_cli_is_nonzero_on_fatal_salesforce_failures(
+    monkeypatch, capsys, failure_point
+):
+    monkeypatch.setattr(app, "_load_dotenv", lambda path: None)
+    monkeypatch.setattr(app, "get_credentials", lambda env: {"ok": "yes"})
+    monkeypatch.setattr(app, "get_oauth_url", lambda env: "https://example/token")
+    monkeypatch.setattr(app, "SalesforceClient", lambda auth: object())
+    monkeypatch.setenv("CERTIFICATION_QUEUE_ID", "queue")
+    monkeypatch.setenv("PRIMARY_RESPONDER_ID", "responder")
+    if failure_point == "authentication":
+        monkeypatch.setattr(
+            app,
+            "request_access_token",
+            lambda credentials, oauth_url: (_ for _ in ()).throw(
+                app.SalesforceError("Authentication failed")
+            ),
+        )
+    else:
+        monkeypatch.setattr(
+            app, "request_access_token", lambda credentials, oauth_url: object()
+        )
+
+        class Service:
+            def __init__(self, client, queue_id, responder_id):
+                pass
+
+            def run(self):
+                raise app.SalesforceError("Submission retrieval failed")
+
+        monkeypatch.setattr(app, "ProfileUpdateService", Service)
+
+    assert app.main(["profile-updates"]) == 1
+    assert "Profile updates failed:" in capsys.readouterr().err
 
 
 def test_stage_profile_updates_cli_uses_custom_output_and_prints_counts(
